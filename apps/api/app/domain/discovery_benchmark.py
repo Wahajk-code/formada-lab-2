@@ -62,6 +62,31 @@ def _view_tables(view: dict[str, Any]) -> list[dict[str, Any]]:
     return list(view.get("tables", []))
 
 
+def _fact_signature(view: dict[str, Any]) -> frozenset[tuple[str, frozenset[str]]]:
+    """The tables of a view that hold measures, each with its measure names."""
+    return frozenset(
+        (str(t["table"]).upper(), frozenset(_names(t.get("metrics", []))))
+        for t in _view_tables(view)
+        if t.get("metrics")
+    )
+
+
+def _copy_of(view: dict[str, Any], profile: dict[str, Any]) -> str | None:
+    """The view this one repeats: another view whose measure-holding tables are the same ones with
+    the same measures (a read-only or shared copy). Such a view adds nothing, so using it only as a
+    reference is right, not a miss."""
+    mine = _fact_signature(view)
+    if not mine:
+        return None
+    for other in _views(profile):
+        # Exactly the same measure-holding tables and measures. The first one, by name, is the
+        # original; a view that is only part of a bigger one is not a copy.
+        same = other["view"] != view["view"] and _fact_signature(other) == mine
+        if same and str(other["view"]) < str(view["view"]):
+            return str(other["view"])
+    return None
+
+
 def _guide_of(out: dict[str, Any], view: str) -> dict[str, Any] | None:
     for g in out.get("semantic_views", []):
         if str(g.get("view", "")).upper() == view.upper():
@@ -201,6 +226,19 @@ def _families(out: dict[str, Any], profile: dict[str, Any]) -> list[dict[str, st
             )
         if any(t.get("metrics") for t in _view_tables(v)):
             ref = guide.get("use_for") == "reference_only"
+            copy_of = _copy_of(v, profile)
+            if ref and copy_of:  # a copy of another view: reference only is the right call
+                probes.append(
+                    _probe(
+                        f"use:{v['view']}",
+                        "Areas",
+                        f"{_short(v['view'])} repeats {_short(copy_of)}",
+                        "a view that only repeats another view is kept as a reference",
+                        "reference only",
+                        "pass",
+                    )
+                )
+                continue
             probes.append(
                 _probe(
                     f"use:{v['view']}",
@@ -347,6 +385,7 @@ def _joins(out: dict[str, Any], profile: dict[str, Any]) -> list[dict[str, str]]
 
 
 def _cadence(out: dict[str, Any], profile: dict[str, Any]) -> list[dict[str, str]]:
+    """What the guide says about how often the data arrives, against the measured snapshot dates."""
     cadence = (profile.get("time_profile") or {}).get("cadence") or []
     runs = cadence.get("runs", []) if isinstance(cadence, dict) else cadence
     if not runs:
@@ -364,7 +403,7 @@ def _cadence(out: dict[str, Any], profile: dict[str, Any]) -> list[dict[str, str
     ok = (
         word in said or (word == "weekly" and "week" in said) or (word == "daily" and "day" in said)
     )
-    return [
+    probes = [
         _probe(
             "cadence",
             "Data",
@@ -374,6 +413,23 @@ def _cadence(out: dict[str, Any], profile: dict[str, Any]) -> list[dict[str, str
             "pass" if ok else "fail",
         )
     ]
+    # The newest stretch can differ from the usual one (weekly for a year, then daily): the guide
+    # must say how it is now, because that is what a weekly run will read.
+    recent = max(runs, key=lambda r: str(r.get("to", "")))
+    recent_word = {1: "daily", 7: "weekly"}.get(int(recent.get("step_days", 0)))
+    if recent_word and recent_word != word and int(recent.get("count", 0)) >= 5:
+        said_recent = recent_word in said or (recent_word == "daily" and "day" in said)
+        probes.append(
+            _probe(
+                "cadence_now",
+                "Data",
+                "How often the data arrives now",
+                f"{recent_word} for the latest {recent.get('count')} snapshots",
+                "says so" if said_recent else f"says: {str(out.get('cadence', ''))[:80]}",
+                "pass" if said_recent else "fail",
+            )
+        )
+    return probes
 
 
 def _issue_columns(out: dict[str, Any], profile: dict[str, Any]) -> list[dict[str, str]]:

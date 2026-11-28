@@ -348,6 +348,22 @@ def view_codes_sql(
     )
 
 
+def view_weights_sql(
+    database: str, view: str, table: str, dim: str, date_dim: str, measure: str, since: str
+) -> str:  # fmt: skip
+    """Each code of a fact in the recent window with how much of its main measure it carries
+    (absolute, so returns do not cancel sales out)."""
+    return (
+        f"select upper(trim({check_ident(dim)}::varchar)) as k, "
+        f"sum(abs({check_ident(measure)})) as w from "
+        f"semantic_view({view_from(database, view)} dimensions "
+        f"{_ref(table, dim)}, {_ref(table, date_dim)} "
+        f"metrics {_ref(table, measure)} "
+        f"where {_ref(table, date_dim)} >= '{_iso_date(since)}') "
+        f"where {check_ident(dim)} is not null group by 1"
+    )
+
+
 def table_codes_sql(database: str, schema_table: str, column: str, date_col: str, days: int) -> str:
     schema, _, name = schema_table.partition(".")
     fq = f"{check_ident(database)}.{check_ident(schema)}.{check_ident(name)}"
@@ -358,6 +374,111 @@ def table_codes_sql(database: str, schema_table: str, column: str, date_col: str
     )
 
 
+STOCK_FACT = re.compile(r"(INVENTORY|STOCK)", re.IGNORECASE)
+# Which areas to compare with stock first: what a weeks-of-cover or running-out metric needs.
+AREA_ORDER = (re.compile(r"SALE|INVOICE", re.I), re.compile(r"PURCHASE|PO_|_PO", re.I),
+              re.compile(r"TRANSFER", re.I))  # fmt: skip
+
+
+def _family(data_type: Any) -> str:
+    t = str(data_type or "").upper()
+    if any(k in t for k in ("NUMBER", "INT", "DECIMAL", "NUMERIC", "FLOAT", "DOUBLE", "REAL")):
+        return "number"
+    return "text"
+
+
+def _dim_type(table: Mapping[str, Any], name: str) -> Any:
+    return next((d.get("type") for d in table["dimensions"] if d["name"] == name), None)
+
+
+def _since(measured: Mapping[str, Any]) -> str:
+    from datetime import date, timedelta
+
+    return (date.fromisoformat(str(measured["last_date"])[:10]) - timedelta(days=30)).isoformat()
+
+
+def _area_rank(table: str) -> int:
+    for i, rx in enumerate(AREA_ORDER):
+        if rx.search(table):
+            return i
+    return len(AREA_ORDER)
+
+
+def overlap_candidates(
+    database: str, views: Sequence[Mapping[str, Any]], time_profile: Mapping[str, Any] | None
+) -> list[tuple[str, str, str, str]]:
+    """The item-code comparisons worth measuring, best first, as (left, right, sql, table).
+
+    Item codes only mean something when columns of the same kind are compared: a number such as
+    ITEM (an internal id) never equals a text SKU. So the left side is chosen to be the same kind
+    as the right.
+
+    When a view has its own stock fact, that is the anchor: (1) is the customer's raw stock table
+    the same items as the view's stock fact, then (2) does the view's stock fact share its item
+    codes with each other area of the views (sales first, then purchasing, then transfers). That
+    is what a weeks-of-cover metric needs. Without a view stock fact, the raw table is compared
+    with each fact of the views instead."""
+    facts = [
+        (v["view"], t, t["measured"], semantic_items)
+        for v in views
+        for t in v["tables"]
+        if (m := t.get("measured")) and m.get("last_date") and (semantic_items := item_dims(t))
+    ]
+    raw_cols: list[Mapping[str, Any]] = []
+    if time_profile:
+        raw_cols = list(time_profile.get("item_columns") or []) or [
+            {"name": c, "family": None}
+            for c in time_profile.get("entity_columns", [])
+            if ITEM_LIKE.match(c)
+        ]
+
+    def raw_codes(family: str) -> tuple[str, str] | None:
+        col = next((c["name"] for c in raw_cols if c.get("family") in (family, None)), None)
+        if col is None or not time_profile:
+            return None
+        sql = table_codes_sql(database, time_profile["table"], col, time_profile["date_column"], 30)
+        return f"{time_profile['table']}.{col}", sql
+
+    def view_codes(view: str, t: Mapping[str, Any], m: Mapping[str, Any], dim: str) -> str:
+        return view_codes_sql(database, view, t["table"], dim, m["date_field"], m["measure"],
+                              _since(m))  # fmt: skip
+
+    out: list[tuple[str, str, str, str]] = []
+    anchor = next((f for f in facts if STOCK_FACT.search(f[1]["table"])), None)
+    if anchor is None:
+        for view, t, m, items in facts:
+            left = raw_codes(_family(_dim_type(t, items[0])))
+            if left:
+                right = view_codes(view, t, m, items[0])
+                out.append((left[0], f"{view}.{t['table']}.{items[0]}",
+                            codes_overlap_sql(left[1], right), t["table"]))  # fmt: skip
+        return out
+
+    a_view, a_table, a_measured, a_items = anchor
+    a_dim = a_items[0]
+    family = _family(_dim_type(a_table, a_dim))
+    a_label, a_sql = (
+        f"{a_view}.{a_table['table']}.{a_dim}",
+        view_codes(a_view, a_table, a_measured, a_dim),
+    )
+    if left := raw_codes(family):
+        out.append((left[0], a_label, codes_overlap_sql(left[1], a_sql), a_table["table"]))
+    seen = {a_table["table"]}
+    others = [f for f in facts if f[1]["table"] not in seen]
+    for view, t, m, items in sorted(others, key=lambda f: _area_rank(f[1]["table"])):
+        if t["table"] in seen:  # the same fact appears in more than one view: once is enough
+            continue
+        seen.add(t["table"])
+        dim = next((d for d in items if _family(_dim_type(t, d)) == family), None)
+        if dim is None:
+            continue
+        weights = view_weights_sql(database, view, t["table"], dim, m["date_field"],
+                                   m["measure"], _since(m))  # fmt: skip
+        out.append((a_label, f"{view}.{t['table']}.{dim}",
+                    weighted_overlap_sql(a_sql, weights), t["table"]))  # fmt: skip
+    return out
+
+
 def codes_overlap_sql(left: str, right: str) -> str:
     return (
         f"with a as ({left}), b as ({right}) select (select count(*) from a) as left_codes, "
@@ -366,9 +487,33 @@ def codes_overlap_sql(left: str, right: str) -> str:
     )
 
 
-def summarize_overlap(left: str, right: str, row: Mapping[str, Any]) -> dict[str, Any]:
+def weighted_overlap_sql(left: str, right_weights: str) -> str:
+    """Like `codes_overlap_sql`, and also how much of the right side's measure the shared codes
+    carry. `right_weights` returns (k, w)."""
+    return (
+        f"with a as ({left}), b as ({right_weights}) "
+        "select (select count(*) from a) as left_codes, "
+        "(select count(*) from b) as right_codes, "
+        "(select count(*) from a join b using (k)) as shared, "
+        "(select coalesce(sum(w), 0) from b) as weight_total, "
+        "(select coalesce(sum(b.w), 0) from b join a using (k)) as weight_shared"
+    )
+
+
+def summarize_overlap(
+    left: str, right: str, row: Mapping[str, Any], measure: str | None = None
+) -> dict[str, Any]:
     right_n, shared = int(row.get("right_codes") or 0), int(row.get("shared") or 0)
+    weighted: dict[str, Any] = {}
+    if measure and row.get("weight_total"):
+        weighted = {
+            "measure": measure,
+            "weight_pct": round(
+                100 * float(row.get("weight_shared") or 0) / float(row["weight_total"]), 1
+            ),
+        }
     return {
+        **weighted,
         "left": left,
         "right": right,
         "left_codes": int(row.get("left_codes") or 0),

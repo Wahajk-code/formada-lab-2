@@ -651,7 +651,7 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
           id="rv-overlap"
           icon="network"
           title="Cross-checks between areas"
-          point="Metrics that combine two areas (weeks of cover, top sellers running out) need the same item code on both sides. Below 60% means they use different codes."
+          point="Metrics that combine two areas (weeks of cover, top sellers running out) need the same item on both sides. Each line compares the items of two areas over the last 30 days; where an area has a main measure, the second figure says how much of that measure sits on items the other area knows."
           tools={<FactBar id="f:overlap" ctx={cards} />}
         >
           {(guide?.key_overlaps ?? []).map((o) => (
@@ -664,7 +664,13 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
                 {Math.round(o.pct_of_right)}% of codes match
               </span>
               <small className="rv-muted">
-                {fmt.exact(o.shared)} of {fmt.exact(o.right_codes)} recently sold codes are in the stock table
+                {fmt.exact(o.shared)} of {fmt.exact(o.right_codes)} items in {nameOf(o.right)} are also in {nameOf(o.left)}
+                {o.weight_pct !== undefined && (
+                  <>
+                    {" · "}
+                    <b>{Math.round(o.weight_pct)}%</b> of its {(o.measure ?? "volume").toLowerCase().replace(/_/g, " ")} is on those items
+                  </>
+                )}
               </small>
             </div>
           ))}

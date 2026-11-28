@@ -1015,6 +1015,11 @@ async def build_profile(
             "table": t.qualified,
             "date_column": date_col,
             "entity_columns": entity_cols,
+            "item_columns": [
+                {"name": c.name, "family": c.family}
+                for c in t.columns
+                if semantic.ITEM_LIKE.match(c.name)
+            ],
             "cadence": ob.cadence(dates),
             "by_date": by_date,
             "row_breaks": ob.breaks(by_date, "rows"),
@@ -1144,40 +1149,33 @@ async def _measure_views(
     return done
 
 
+def _measure_of(views: list[dict[str, Any]], right: str) -> str | None:
+    """The main measure of the fact a comparison's right side names (`VIEW.TABLE.COLUMN`), when
+    that comparison was weighted by it."""
+    parts = right.split(".")
+    if len(parts) < 4:
+        return None
+    view_name, table = ".".join(parts[:2]), parts[2]
+    for v in views:
+        if v["view"] == view_name:
+            for t in v["tables"]:
+                if t["table"] == table and t.get("measured"):
+                    return str(t["measured"].get("measure") or "") or None
+    return None
+
+
 async def _key_overlaps(
     wh: WarehouseClient, conn: ConnectionConfig, views: list[dict[str, Any]],
     time_profile: dict[str, Any] | None, parallel: int = 1,
 ) -> list[dict[str, Any]]:  # fmt: skip
-    """Do the item codes of the biggest readable table also appear in each measured view fact?
-    Item codes that differ make stock and sales impossible to join by item.
+    """Do the item codes of one area also appear in another? Item codes that differ make stock and
+    sales impossible to join by item. `semantic.overlap_candidates` says which pairs, best first,
+    always comparing columns of the same kind.
 
     The probes are chosen in a fixed order and stop at OVERLAP_PROBES answers. They run in batches
     of at most `parallel`, never more than the answers still missing, and a probe that fails is
     replaced by the next candidate: the same probes and the same order as one after another."""
-    if not time_profile:
-        return []
-    left_cols = [c for c in time_profile["entity_columns"] if semantic.ITEM_LIKE.match(c)]
-    candidates: list[tuple[str, str, str, str]] = []  # (left, right, sql, table), in order
-    for v in views:
-        for t in v["tables"]:
-            m = t.get("measured")
-            items = semantic.item_dims(t)
-            if not m or not m.get("last_date") or not items or not left_cols:
-                continue
-            since = (date.fromisoformat(m["last_date"]) - timedelta(days=30)).isoformat()
-            for col in left_cols:
-                sql = semantic.codes_overlap_sql(
-                    semantic.table_codes_sql(conn.database, time_profile["table"], col,
-                                             time_profile["date_column"], 30),
-                    semantic.view_codes_sql(conn.database, v["view"], t["table"], items[0],
-                                            m["date_field"], m["measure"], since),
-                )  # fmt: skip
-                candidates.append((
-                    f"{time_profile['table']}.{col}",
-                    f"{v['view']}.{t['table']}.{items[0]}",
-                    sql,
-                    t["table"],
-                ))  # fmt: skip
+    candidates = semantic.overlap_candidates(conn.database, views, time_profile)
 
     async def probe(c: tuple[str, str, str, str]) -> dict[str, Any] | None:
         try:
@@ -1185,7 +1183,7 @@ async def _key_overlaps(
         except Exception as exc:
             log.info("semantic.overlap_skipped", table=c[3], error=str(exc)[:160])
             return None
-        return semantic.summarize_overlap(c[0], c[1], row)
+        return semantic.summarize_overlap(c[0], c[1], row, _measure_of(views, c[1]))
 
     out: list[dict[str, Any]] = []
     i = 0
