@@ -44,7 +44,7 @@ import { RulesPresets } from "@/components/console/onboarding/rules-presets";
 import { ConnectReach } from "@/components/console/onboarding/connect-reach";
 import { ContextBenchmark, type Benchmark } from "@/components/console/onboarding/context-benchmark";
 import { RoleCoverage } from "@/components/console/onboarding/role-coverage";
-import { SavedNotes } from "@/components/console/onboarding/saved-notes";
+import { SavedNotes, issueDecisions, questionAnswers } from "@/components/console/onboarding/saved-notes";
 import { StepChat } from "@/components/console/onboarding/step-chat";
 import {
   blockingChecks,
@@ -286,6 +286,8 @@ function GoLiveBar({ state, can }: { state: OnboardingState; can: boolean }) {
   );
 }
 
+const hasCheckProblems = (c: { errors?: string[]; warnings?: string[] } | null | undefined) => Boolean(c && ((c.errors ?? []).length || (c.warnings ?? []).length));
+
 /** Where the summary ends and the full evidence starts (both always shown, in that order). */
 function DetailsHeading() {
   return (
@@ -306,17 +308,21 @@ function OverrideReason({
   count,
   value,
   onChange,
+  detail,
 }: {
   count: number;
   value: string;
   onChange: (v: string) => void;
+  /** What needs attention, in the check's own words. */
+  detail?: string;
 }) {
   if (!count) return null;
   return (
     <label className="block w-full space-y-1 text-xs">
       <span className="font-medium text-[var(--attention-ink)]">
-        {count} check{count === 1 ? "" : "s"} still need attention. Why approve anyway? (kept in the audit log)
+        {count === 1 ? "1 check needs" : `${count} checks need`} attention. Why complete anyway? (kept in the audit log)
       </span>
+      {detail && <span className="block text-muted-foreground">{detail}</span>}
       <input
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -532,7 +538,8 @@ function AgentActions({
   const [msg, setMsg] = useState<string | null>(null);
   const running = step?.status === "running";
   const id = state.workspace.id;
-  const blocking = step?.status === "proposed" ? blockingChecks(state, name).length : 0;
+  const blockers = step?.status === "proposed" ? blockingChecks(state, name) : [];
+  const blocking = blockers.length;
   // Approving a mapping keeps the links that pass their live test and skips the failing ones.
   const mappingChecks = (name === "mapping" ? step?.checks?.archetypes : null) ?? {};
   const failingMappings = name === "mapping"
@@ -563,7 +570,7 @@ function AgentActions({
           className={cn(FIELD, "node-pop")}
         />
       )}
-      <OverrideReason count={blocking} value={why} onChange={setWhy} />
+      <OverrideReason count={blocking} value={why} onChange={setWhy} detail={blockers.map((c) => c.detail).join(" ")} />
       <div className="flex flex-wrap items-center gap-2">
         {step?.status === "proposed" && (
           <Button
@@ -618,12 +625,14 @@ function AgentActions({
         </div>
       </div>
       <div className="stage-form">
-        <label>
-          Extra instructions for the AI (optional)
-          <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={2000} disabled={!can || running} placeholder={copy.example} />
-          <small className="rv-muted">The AI already follows its built-in instructions. Add notes only for what is special about this client. Leave it empty otherwise.</small>
-        </label>
-        <SavedNotes workspaceId={id} step={name} notes={state.notes ?? []} can={can} />
+        {name !== "discovery" && (
+          <label>
+            Extra instructions for the AI (optional)
+            <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={2000} disabled={!can || running} placeholder={copy.example} />
+            <small className="rv-muted">The AI already follows its built-in instructions. Add notes only for what is special about this client. Leave it empty otherwise.</small>
+          </label>
+        )}
+        <SavedNotes workspaceId={id} step={name} notes={state.notes ?? []} can={can} decisions={name === "discovery" ? [...issueDecisions(step?.output), ...questionAnswers(step?.output)] : []} />
         {body}
       </div>
     </section>
@@ -779,13 +788,7 @@ export function StepView({
       <header className="step-heading">
         <div>
           <h2 id="step-heading">{meta.title}</h2>
-          <p>{meta.what}</p>
-        </div>
-        <div className="step-side">
-          <span className="step-owner">
-            <Icon name="user" size={16} />
-            {meta.owner} owns this step
-          </span>
+          {stepKey !== "discovery" && <p>{meta.what}</p>}
         </div>
       </header>
       <div className={cn("onboarding-grid", stepKey === "org" && "builder-layout")}>
@@ -812,7 +815,7 @@ export function StepView({
           {agent && step && (step.status === "running" || step.status === "failed") && (
             <StepStatus step={step} workspaceId={state.workspace.id} can={can} stepName={stepKey} />
           )}
-          {ready && <DetailsHeading />}
+          {ready && (stepKey === "org" || stepKey === "metrics" || stepKey === "rules" || hasCheckProblems(step!.checks)) && <DetailsHeading />}
           {ready && step!.status === "proposed" && editable && stepKey !== "mapping" && (
             <ItemEditor workspaceId={state.workspace.id} stepKey={stepKey} step={step!} can={can} />
           )}

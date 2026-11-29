@@ -856,6 +856,11 @@ class ProbeIn(BaseModel):
     args: dict[str, str] = Field(default_factory=dict)
 
 
+class QuestionAnswerIn(BaseModel):
+    question_id: str = Field(max_length=400)
+    answer: str | None = Field(default=None, max_length=2000)  # none reopens the question
+
+
 class IssueStatusIn(BaseModel):
     issue_id: str = Field(max_length=400)
     status: Literal["open", "answered", "accepted_risk", "fixed"]
@@ -923,6 +928,16 @@ async def onboarding_probe(
 ) -> dict[str, Any]:
     """Run one of the fixed read-only warehouse checks (unmatched items, top values)."""
     return await onboarding_probes.run(staff.actor, tenant_id, step_id, body.kind, body.args)
+
+
+@router.post("/workspaces/{tenant_id}/onboarding/discovery/{step_id}/questions/answer")
+async def onboarding_answer_question(
+    tenant_id: uuid.UUID, step_id: uuid.UUID, body: QuestionAnswerIn, staff: ConfigWriter
+) -> dict[str, Any]:
+    """Answer a question of the guide ourselves, on the client's behalf (or reopen it)."""
+    return await onboarding_items.answer_question(
+        staff.actor, tenant_id, step_id, body.question_id, body.answer
+    )
 
 
 @router.post("/workspaces/{tenant_id}/onboarding/discovery/{step_id}/issues/status")

@@ -69,6 +69,18 @@ export const humanDates = (text?: string | null) =>
     .replace(UNMEASURED, " in the view.")
     .replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (d) => fmt.date(d));
 
+/** Group the digits of long counts in running text: 2618223 -> 2,618,223. Years, decimals and codes that
+ * touch a letter are left alone, and so are four-digit numbers that read as a year. */
+export const groupNumbers = (text: string) =>
+  text.replace(/(?<![\w.,\-])\d{4,}(?![\w]|[.,]\d)/g, (n) => {
+    const v = Number(n);
+    if (n.length === 4 && v >= 1990 && v <= 2045) return n;
+    return v.toLocaleString("en-CA");
+  });
+
+/** AI text as people read it: dates in words, counts with separators, no "not measured" boilerplate. */
+export const readable = (text?: string | null) => groupNumbers(humanDates(text));
+
 const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 /** SCHEMA.DIM_RETAIL_GROUP -> Retail group; SALES_INVOICED -> Sales invoiced. */
 export function humanName(technical: string): string {

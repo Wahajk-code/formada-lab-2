@@ -2,7 +2,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- agent outputs are schema-checked JSON */
 
 import {
-  Check,
   CircleAlert,
   LoaderCircle,
   RotateCcw,
@@ -58,12 +57,7 @@ export function Checks({
   if (!checks) return null;
   const errors = checks.errors ?? [];
   const warnings = checks.warnings ?? [];
-  if (!errors.length && !warnings.length)
-    return (
-      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Check className="size-3.5" /> All code checks passed.
-      </p>
-    );
+  if (!errors.length && !warnings.length) return null;
   return (
     <ul className="space-y-1 text-xs">
       {errors.map((e) => (

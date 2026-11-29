@@ -79,6 +79,13 @@ export const DISCOVERY_HELP: ChatHelpContent = {
       note: "You can remove it any time from the saved decisions list.",
     },
     {
+      name: "/answer",
+      does: "Answer one of the guide's questions yourself, on the client's behalf. It is kept with your name and told to the AI that maps the data.",
+      example: "/answer The unmatched items are gift cards, services and drop-ship items.",
+      ai: false,
+      note: "Attach the question first with @. Talk it through with the assistant before you decide. You can also use “Answer it ourselves” on the question, or “Use as our answer” under a chat reply.",
+    },
+    {
       name: "/ask",
       does: "Send a question to the client. They answer in their own onboarding.",
       example: "/ask What are the sold items that have no stock row (services, gift cards, drop-ship)?",
@@ -96,6 +103,16 @@ export const DISCOVERY_HELP: ChatHelpContent = {
         { who: "assistant", text: "984 of 1,812 items have no stock row; together they carry 16.4% of the volume. The biggest 20 are listed." },
         { who: "you", text: "/note Items with no stock row are left out of weeks of cover for now." },
         { who: "assistant", text: "Saved for every later run. It is told to the AI on every run of every step." },
+      ],
+    },
+    {
+      title: "Answer a question ourselves",
+      why: "Work out the answer in the chat, then record it for the client. It is not left waiting on them.",
+      turns: [
+        { who: "you", text: "(attach the question “What are the sold items with no stock row?” with @)  What could these items be, given the item codes?" },
+        { who: "assistant", text: "Many are long variant codes and short seasonal codes, which usually means bundles, gift sets and discontinued items. The data cannot prove it; the client confirms." },
+        { who: "you", text: "/answer Bundles, gift sets and discontinued items. Leave them out of weeks of cover." },
+        { who: "assistant", text: "Answered: What are the sold items with no stock row? It is kept with your name and told to the AI on the next run." },
       ],
     },
     {

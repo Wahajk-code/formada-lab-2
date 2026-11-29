@@ -48,8 +48,8 @@ export function looksLikeChange(text: string): boolean {
   return new RegExp(`(^|[,;.:]\\s*|\\band\\s+|\\bthen\\s+)(please\\s+)?(${CHANGE_VERBS})\\b`, "i").test(t);
 }
 /** The commands that act directly on what is attached (no AI): the same actions as the buttons. */
-export type ChatCommand = "confirm" | "lock" | "unlock" | "remove" | "check" | "diff" | "note" | "ask";
-export const DIRECT_COMMANDS: ChatCommand[] = ["confirm", "lock", "unlock", "remove", "check", "diff", "note", "ask"];
+export type ChatCommand = "confirm" | "lock" | "unlock" | "remove" | "check" | "diff" | "note" | "ask" | "answer";
+export const DIRECT_COMMANDS: ChatCommand[] = ["confirm", "lock", "unlock", "remove", "check", "diff", "note", "ask", "answer"];
 
 /** One line of the "/" menu: what to type, what it does, and the choices that can follow it. */
 export type SlashCommand = {
@@ -63,7 +63,7 @@ export type SlashCommand = {
 
 /** "/unlock" or "/remove this" -> the command and what follows it. /change is handled separately. */
 export function parseCommand(text: string): { cmd: ChatCommand; rest: string } | null {
-  const m = /^\/(confirm|lock|unlock|remove|check|diff|note|ask)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  const m = /^\/(confirm|lock|unlock|remove|check|diff|note|ask|answer)(?:\s+([\s\S]*))?$/i.exec(text.trim());
   return m ? { cmd: m[1].toLowerCase() as ChatCommand, rest: (m[2] ?? "").trim() } : null;
 }
 

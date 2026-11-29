@@ -442,6 +442,15 @@ def _add_plan_benchmarks(
         }
 
 
+def _without_legacy_warnings(checks: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Older Discovery runs stored a warning for every join to a table that was not scanned. That is
+    expected (the customer's tables sit behind their views), so it is not shown any more."""
+    if not checks or not checks.get("warnings"):
+        return checks
+    kept = [w for w in checks["warnings"] if not str(w).startswith("join to unknown table ")]
+    return {**checks, "warnings": kept}
+
+
 def _step_view(row: OnboardingStep) -> dict[str, Any]:
     cost = estimated_cost(row.model or "", row.input_tokens + row.output_tokens)
     return {
@@ -449,7 +458,7 @@ def _step_view(row: OnboardingStep) -> dict[str, Any]:
         "step": row.step,
         "status": row.status,
         "output": _with_links(row),
-        "checks": row.checks,
+        "checks": _without_legacy_warnings(row.checks),
         "notes": row.notes,
         "agent": f"{row.agent_key} v{row.agent_version}" if row.agent_key else None,
         "model": f"{row.provider}/{row.model}" if row.model else None,

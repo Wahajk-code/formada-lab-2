@@ -411,6 +411,10 @@ export async function runDiscoveryCheck(id: string, stepId: string, kind: string
   return attempt(() => consoleApi.discoveryProbe(id, stepId, kind, args), ob(id));
 }
 
+export async function answerDiscoveryQuestion(id: string, stepId: string, questionId: string, answer: string | null) {
+  return attempt(() => consoleApi.answerQuestion(id, stepId, questionId, answer), ob(id));
+}
+
 export async function setIssueDecision(id: string, stepId: string, issueId: string, status: IssueStatus, note: string) {
   return attempt(() => consoleApi.issueStatus(id, stepId, issueId, status, note), ob(id));
 }

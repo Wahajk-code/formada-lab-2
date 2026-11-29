@@ -15,7 +15,7 @@ import re
 from datetime import date
 from typing import Any
 
-from app.domain import issue_status
+from app.domain import issue_status, question_answers
 from app.domain.config import PRESETS, RulesConfig
 
 # ---------------------------------------------------------------------------------------------
@@ -268,6 +268,7 @@ def checks_discovery(out: dict[str, Any], threads: list[dict[str, Any]]) -> list
     high = [q for q in issues if q.get("severity") == "high"]
     unhandled = [q for q in high if not (q.get("suggested_handling") or "").strip()]
     undecided = issue_status.undecided_high(out)
+    waiting = question_answers.unanswered_for_client(out)
     client_qs = [q for q in out.get("questions", []) if q.get("to") == "client"]
     asked = [t for t in threads if t.get("step") == "discovery" and t.get("raised_by") == "team"]
     return [
@@ -288,8 +289,9 @@ def checks_discovery(out: dict[str, Any], threads: list[dict[str, Any]]) -> list
            else f"{len(undecided)} high issue(s) still open: "
            + "; ".join(q["title"] for q in undecided[:3]),
            "Mark each one answered, fixed or risk accepted (with a reason) on its card."),
-        _c("questions", not client_qs or bool(asked), "Questions for the client sent",
-           f"{len(client_qs)} suggested, {len(asked)} sent." if client_qs else "None needed.",
+        _c("questions", not waiting or bool(asked), "Questions for the client sent",
+           (f"{len(client_qs)} suggested, {len(asked)} sent, {len(client_qs) - len(waiting)} answered by our team."
+            if client_qs else "None needed."),
            "Send the important ones from the Questions panel (one at a time works best)."),
     ]  # fmt: skip
 

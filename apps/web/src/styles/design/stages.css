@@ -1110,3 +1110,11 @@ dialog.help-dialog { width: min(780px, calc(100vw - 32px)); max-height: calc(100
 .help-use:hover { background: #6f4ec914; }
 .help-tips { margin: 0; padding-left: 18px; display: grid; gap: 5px; font-size: 13.5px; line-height: 1.45; color: var(--fd-secondary); }
 @media (max-width: 640px) { .help-example li { max-width: 100%; } }
+
+/* ---- answering a question ourselves ---- */
+.question-answer { display: grid; gap: 6px; margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--fd-border); border-radius: 10px; font-size: 13px; }
+.question-answer.is-answered { border-style: solid; border-color: #2f8f5b55; background: #f1faf5; }
+.question-answer-label { display: inline-flex; align-items: center; gap: 6px; color: #1f6b42; font-weight: 650; }
+.question-answer p { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.question-answer textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--fd-border); border-radius: 9px; font: inherit; font-size: 13px; resize: vertical; }
+.question-answer-actions { display: flex; flex-wrap: wrap; gap: 8px; }

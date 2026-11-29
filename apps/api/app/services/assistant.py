@@ -17,6 +17,7 @@ from app.core.logging import get_logger
 from app.domain import grounding
 from app.domain import onboarding as ob
 from app.domain import onboarding_flow as flow
+from app.domain import question_answers as qa
 from app.domain.config import SCHEMA, coerce
 from app.domain.llm import PRICES, call_cost, estimated_cost
 from app.integrations.llm import get_llm
@@ -367,6 +368,7 @@ async def _team_context(tenant_id: uuid.UUID) -> dict[str, Any]:
         }  # fmt: skip
         ctx["data_guide"].update(_connections(profile))
         ctx["data_guide"]["decision_on_each_issue"] = d.get("issue_status") or {}
+        ctx["data_guide"]["questions_the_team_answered"] = qa.answered(d)
         ran = (steps.get("discovery", {}).get("checks") or {}).get("probes")
         if ran:
             ctx["data_guide"]["checks_the_team_ran_on_the_warehouse"] = ran

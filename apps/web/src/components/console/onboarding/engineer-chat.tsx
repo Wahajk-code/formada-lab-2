@@ -56,6 +56,9 @@ type Props = {
   onJump?: (target: { id?: string; source?: string }) => void;
   onAskClient?: (text: string) => Promise<string | null>;
   onSaveNote?: (text: string) => Promise<string | null>;
+  /** Record a reply as our answer to the question that is in the conversation's context (only one is). */
+  onAnswer?: (text: string) => Promise<string | null>;
+  answerLabel?: string;
   /** A "How to use" window beside the message box: the commands, what they do, and examples. */
   help?: ChatHelpContent;
 };
@@ -121,6 +124,8 @@ function Chat({
   onJump,
   onAskClient,
   onSaveNote,
+  onAnswer,
+  answerLabel,
   help,
   draft,
   setDraft,
@@ -256,7 +261,7 @@ function Chat({
         {hasConversation ? (
           <ol className="engineer-chat-log" role="log" aria-label="Conversation history" aria-live="polite" aria-relevant="additions text">
             {turns.map((t, i) => (
-              <ChatTurn key={`${i}:${t.at ?? 0}`} turn={t} canEdit={Boolean(onResend) && !busy && (!t.scope || t.scope === scope)} elsewhere={t.scope && t.scope !== scope ? t.scope : null} onResend={(text) => onResend?.(i, text)} onProgress={follow} onJump={onJump} onAskClient={onAskClient} onSaveNote={onSaveNote} />
+              <ChatTurn key={`${i}:${t.at ?? 0}`} turn={t} canEdit={Boolean(onResend) && !busy && (!t.scope || t.scope === scope)} elsewhere={t.scope && t.scope !== scope ? t.scope : null} onResend={(text) => onResend?.(i, text)} onProgress={follow} onJump={onJump} onAskClient={onAskClient} onSaveNote={onSaveNote} onAnswer={onAnswer} answerLabel={answerLabel} />
             ))}
             {busy && (
               <>

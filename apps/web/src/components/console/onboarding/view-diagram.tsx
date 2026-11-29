@@ -4,10 +4,10 @@
 import { useMemo, useState } from "react";
 
 import { AddLink, CardBar, CardEditor, GroupBar, RowAt, type CardCtx } from "@/components/console/onboarding/card-tools";
-import { COVERAGE, fmt, Fold, humanDates, Lines, makeNamer, Section, Status, Sub } from "@/components/console/onboarding/review-kit";
+import { fmt, Fold, readable, Lines, makeNamer, Section, Status, Sub } from "@/components/console/onboarding/review-kit";
 import { Icon } from "@/components/ui/icon";
 import type { OnboardingGuide } from "@/lib/console-api";
-import { AREA_FAMILIES, AREA_KEYS, AREA_LABEL, areaOf, cardId, type AreaKey } from "@/lib/discovery-cards";
+import { AREA_KEYS, AREA_LABEL, areaOf, cardId, type AreaKey } from "@/lib/discovery-cards";
 import { cn } from "@/lib/utils";
 
 /**
@@ -154,10 +154,6 @@ export function ViewDiagram({ out, guide, cards }: { out: any; guide: Onboarding
     return { l, d };
   });
 
-  // What the AI says about this area: its coverage lines and its reading of the views the tables live in.
-  const coverage = ((out.coverage ?? []) as any[]).filter((c) => AREA_FAMILIES[area].includes(c.family));
-  const viewNames = new Set(tables.filter((t) => areaOf(t.table) === area).map((t) => t.view));
-  const reads = ((out.semantic_views ?? []) as any[]).filter((v) => viewNames.has(v.view));
   const box = (table: string, x: number, y: number, isLeft: boolean) => {
     const t = tables.find((x2) => x2.table === table);
     const mine = areaLinks.filter((l) => l.from === table || l.to === table);
@@ -273,7 +269,7 @@ export function ViewDiagram({ out, guide, cards }: { out: any; guide: Onboarding
                 <Status tone="partial">No link</Status>
                 <span>
                   <b>{nameOf(t.table)}</b>
-                  {t.comment && <small className="rv-muted"> {humanDates(t.comment)}</small>}
+                  {t.comment && <small className="rv-muted"> {readable(t.comment)}</small>}
                 </span>
                 {cards && <RowAt id={`f:vtable:${t.table}`} ctx={cards} label={nameOf(t.table)} />}
               </li>
@@ -284,34 +280,6 @@ export function ViewDiagram({ out, guide, cards }: { out: any; guide: Onboarding
       )}
 
       {cards && <AddLink ctx={cards} disabled={cards.busy} />}
-
-      <div className="rv-block">
-        <Sub title="How the AI reads this area" note="written by the AI, check it" tools={cards && <GroupBar gid={`g:coverage:${area}`} ctx={cards} />} />
-        {coverage.length === 0 && reads.length === 0 ? (
-          <p className="stage-helper">The AI wrote nothing about this area.</p>
-        ) : (
-          <>
-            {coverage.map((c) => {
-              const s = COVERAGE[c.status] ?? COVERAGE.missing;
-              return (
-                <p key={c.family} className="vd-ai">
-                  <Status tone={s.tone}>{s.word}</Status> <b>{c.family.replace(/_/g, " ")}</b> {humanDates(c.evidence)}
-                </p>
-              );
-            })}
-            {reads.map((v) => (
-              <Lines
-                key={v.view}
-                rows={[
-                  ["The AI reads the view as", humanDates(v.purpose)],
-                  ["One row is", humanDates(v.grain)],
-                  ["Cannot answer", (v.caveats ?? []).length ? (v.caveats as string[]).map(humanDates).join(" ") : null],
-                ]}
-              />
-            ))}
-          </>
-        )}
-      </div>
     </Section>
   );
 }

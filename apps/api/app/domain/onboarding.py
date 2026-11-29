@@ -589,8 +589,10 @@ def check_discovery(out: dict[str, Any], profile: dict[str, Any]) -> CheckReport
         for j in t.get("joins", []):
             ref = j["references_table"].upper()
             if ref not in cols:
-                report.warnings.append(f"join to unknown table {j['references_table']}")
-            elif j["references_column"].upper() not in cols[ref]:
+                # Not scanned: the customer's tables sit behind their views (ADR 0033), so the AI
+                # naming one is expected and there is nothing to check it against.
+                continue
+            if j["references_column"].upper() not in cols[ref]:
                 report.warnings.append(
                     f"join to unknown column {j['references_table']}.{j['references_column']}"
                 )

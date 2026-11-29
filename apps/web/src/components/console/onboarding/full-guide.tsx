@@ -10,7 +10,7 @@ import {
   FactBar,
   fmt,
   Fold,
-  humanDates,
+  readable,
   humanName,
   isUnmeasuredNote,
   Lines,
@@ -177,13 +177,13 @@ export function IssueRow({ q, ctx }: { q: any; ctx?: CardCtx }) {
     <article className={cn("rv-item card-hover", openClass(ctx, "issue", q))}>
       <div className="rv-item-head">
         <Severity level={q.severity} />
-        <strong>{humanDates(q.title)}</strong>
+        <strong>{readable(q.title)}</strong>
       </div>
       <Lines
         rows={[
-          ["What we found", humanDates(q.evidence)],
-          ["Why it matters", humanDates(q.impact)],
-          ["What we do", humanDates(q.suggested_handling)],
+          ["What we found", readable(q.evidence)],
+          ["Why it matters", readable(q.impact)],
+          ["What we do", readable(q.suggested_handling)],
         ]}
       />
       {ctx && <IssueDecision q={q} ctx={ctx} />}
@@ -198,9 +198,74 @@ export function CoverageRow({ c, ctx }: { c: any; ctx?: CardCtx }) {
     <li className={cn("rv-cov card-hover", openClass(ctx, "coverage", c))}>
       <Status tone={s.tone}>{s.word}</Status>
       <b>{familyName(c.family)}</b>
-      <span>{humanDates(c.evidence)}</span>
+      <span>{readable(c.evidence)}</span>
       <Tools kind="coverage" item={c} ctx={ctx} />
     </li>
+  );
+}
+
+/** Answer a question ourselves, on the client's behalf. The answer is kept with who gave it, shown where the
+ * question is, and told to the AI that maps the data. It can be changed or taken back. */
+function QuestionAnswer({ q, ctx }: { q: any; ctx: CardCtx }) {
+  const id = cardId("question", q);
+  const given = ctx.questionAnswers?.[id];
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!ctx.onAnswerQuestion) return null;
+  const save = async (answer: string | null) => {
+    setSaving(true);
+    setError(null);
+    const err = await ctx.onAnswerQuestion?.(id, answer);
+    setSaving(false);
+    if (err) setError(err);
+    else {
+      setOpen(false);
+      setText("");
+    }
+  };
+  return (
+    <div className={cn("question-answer", given && "is-answered")} data-question-id={id}>
+      {given && !open ? (
+        <>
+          <span className="question-answer-label">
+            <Icon name="check-circle" size={14} /> Answered by our team
+          </span>
+          <p>{given.answer}</p>
+          <small className="rv-muted">{String(given.by ?? "").replace(/^staff:/, "")}</small>
+          {ctx.can && (
+            <div className="question-answer-actions">
+              <button type="button" className="btn btn-secondary" disabled={saving} onClick={() => { setText(given.answer); setOpen(true); }}>
+                Change the answer
+              </button>
+              <button type="button" className="btn btn-secondary" disabled={saving} onClick={() => void save(null)}>
+                {saving ? <span className="btn-spinner" aria-hidden="true" /> : null} Reopen
+              </button>
+            </div>
+          )}
+        </>
+      ) : open ? (
+        <>
+          <textarea value={text} rows={3} maxLength={2000} autoFocus placeholder="The answer, in a sentence or two. You can talk it through in the chat first." onChange={(e) => setText(e.target.value)} aria-label="Our answer" />
+          <div className="question-answer-actions">
+            <button type="button" className="btn btn-primary" disabled={saving || text.trim().length < 3} onClick={() => void save(text)}>
+              {saving ? <span className="btn-spinner" aria-hidden="true" /> : null} Save our answer
+            </button>
+            <button type="button" className="btn btn-secondary" disabled={saving} onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : (
+        ctx.can && (
+          <button type="button" className="btn btn-secondary" onClick={() => setOpen(true)}>
+            <Icon name="pen" size={15} /> Answer it ourselves
+          </button>
+        )
+      )}
+      {error && <small role="alert">{error}</small>}
+    </div>
   );
 }
 
@@ -209,10 +274,11 @@ export function QuestionRow({ q, ctx, action }: { q: any; ctx?: CardCtx; action?
     <article className={cn("rv-item rv-question card-hover", openClass(ctx, "question", q))}>
       <div className="rv-item-head">
         <Icon name="circle-help" size={16} />
-        <strong>{humanDates(q.question)}</strong>
+        <strong>{readable(q.question)}</strong>
         {action && <div className="rv-item-action">{action}</div>}
       </div>
-      <Lines rows={[["Why we ask", humanDates(q.why)], ["For", q.to === "team" ? "Our team" : "The customer"]]} />
+      <Lines rows={[["Why we ask", readable(q.why)], ["For", q.to === "team" ? "Our team" : "The customer"]]} />
+      {ctx && <QuestionAnswer q={q} ctx={ctx} />}
       <Tools kind="question" item={q} ctx={ctx} />
     </article>
   );
@@ -253,7 +319,6 @@ export function ViewJoins({ guide, cards }: { guide: OnboardingGuide | null; car
       id="rv-view-joins"
       icon="network"
       title="How the customer's views join"
-      point="Sales, stock and purchasing reach us through the customer's own views, so these are the joins our numbers rest on. Read each line as: this table finds its match in that table, using this field."
     >
       {groups.map(({ a, rows }) => (
         <div key={a.key} className="rv-block card-hover">
@@ -293,6 +358,12 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
   const profiles = useMemo(() => Object.fromEntries((guide?.profile.tables ?? []).map((t) => [t.table, t])), [guide]);
   const views = useMemo(() => guide?.semantic_views ?? [], [guide]);
   const nameOf = useMemo(() => makeNamer(guide?.semantic_views), [guide]);
+  /** SCHEMA.VIEW.TABLE.COLUMN -> Table · Column, so "Sku and Sku" says which two lists of SKUs. */
+  const endName = (full: string) => {
+    const p = full.split(".");
+    return p.length < 2 ? humanName(full) : `${nameOf(p.slice(0, -1).join("."))} · ${humanName(p[p.length - 1])}`;
+  };
+  const tableOf = (full: string) => nameOf(full.split(".").slice(0, -1).join(".") || full);
   const time = guide?.time_profile;
   const tables: any[] = out.tables ?? [];
   const coverage: any[] = out.coverage ?? [];
@@ -369,7 +440,7 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
         <h4 id="rv-summary-title">What this scan found</h4>
         <ul>
           {summary.map((s) => (
-            <li key={s}>{humanDates(s)}</li>
+            <li key={s}>{readable(s)}</li>
           ))}
         </ul>
         {(highs > 0 || questions.length > 0) && (
@@ -388,7 +459,7 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
       </section>
 
       {/* 2. Readiness: which areas we can launch */}
-      <Section id="rv-ready" icon="target" title="Readiness by area" point="Which departments we can launch, and what each one still needs. Open an area for its tables.">
+      <Section id="rv-ready" icon="target" title="Readiness by area">
         <div className="rv-tiles">
           {sections.map((s) => {
             const st = COVERAGE[s.core?.status] ?? COVERAGE.missing;
@@ -399,7 +470,7 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
                   <b>{s.label}</b>
                   <Status tone={st.tone}>{st.word}</Status>
                 </span>
-                <span className="rv-tile-line">{s.core ? humanDates(s.core.evidence) : "No source found."}</span>
+                {!s.core && <span className="rv-tile-line">No source found.</span>}
                 {others.length > 0 && (
                   <span className="rv-tile-fams">
                     {others.map((c) => (
@@ -422,7 +493,6 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
           id="rv-history"
           icon="calendar"
           title="The main table over time"
-          point="Can we trust this table's history for trends? Hover the line to see a date and its row count."
           tools={<FactBar id="f:history" ctx={cards} />}
         >
           {mainTable && <Name technical={mainTable} human={mainHuman} />}
@@ -461,7 +531,6 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
             id={`area-${s.key}`}
             className="rv-area"
             title={s.label}
-            point={s.use}
             count={<Status tone={st.tone}>{st.word}</Status>}
             tools={cards && <GroupBar gid={`g:area:${s.key}`} ctx={cards} />}
           >
@@ -541,7 +610,7 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
                   </div>
                 )}
                 {s.viewLookups.length > 0 && (
-                  <Fold title="Lookups in the customer's view" note={`${s.viewLookups.length} tables of names and groups, no measures`}>
+                  <Fold title="Lookups in the customer's view" note={`${fmt.plural(s.viewLookups.length, "table")} of names and groups, no measures`}>
                     <div className="rv-lookups">
                       {s.viewLookups.map((t) => (
                         <div key={`${t.view}.${t.table}`} className="rv-lookup card-hover">
@@ -686,7 +755,7 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
       })}
 
       {general.length > 0 && (
-        <Section id="rv-general" icon="danger-circle" title="Across areas" point="Issues that touch more than one area." tools={cards && <GroupBar gid="g:issues:general" ctx={cards} />}>
+        <Section id="rv-general" icon="danger-circle" title="Across areas" tools={cards && <GroupBar gid="g:issues:general" ctx={cards} />}>
           <div className="rv-items">
             {general.map((q) => (
               <IssueRow key={q.title} q={q} ctx={cards} />
@@ -701,7 +770,6 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
           id="rv-views"
           icon="layers"
           title="The customer's semantic views"
-          point="Models the customer already keeps. For each one: whether mapping should read from it, and what it cannot answer."
           tools={cards && <GroupBar gid="g:views" ctx={cards} />}
         >
           <div className="rv-items">
@@ -716,16 +784,16 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
                   </div>
                   <Lines
                     rows={[
-                      ["What it models", humanDates(v.purpose)],
+                      ["What it models", readable(v.purpose)],
                       ["What one row is", cap(grainText(v.grain))],
                       ["Size", graph ? `${fmt.plural(graph.tables, "table")}, ${fmt.plural(graph.links, "link")}${graph.unlinked_tables?.length ? `, ${graph.unlinked_tables.length} not linked` : ""}` : null],
                       ["Covers", (v.families ?? []).length ? (v.families as string[]).map(familyName).join(", ") : null],
                       [
-                        "Cannot answer",
+                        "Watch out for",
                         (v.caveats as string[] | undefined)?.some((c) => !isUnmeasuredNote(c)) ? (
                           <ul className="rv-list">
                             {(v.caveats as string[]).filter((c) => !isUnmeasuredNote(c)).map((c) => (
-                              <li key={c}>{humanDates(c)}</li>
+                              <li key={c}>{readable(c)}</li>
                             ))}
                           </ul>
                         ) : null,
@@ -745,20 +813,19 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
           id="rv-overlap"
           icon="network"
           title="Cross-checks between areas"
-          point="Metrics that combine two areas (weeks of cover, top sellers running out) need the same item on both sides. Each line compares the items of two areas over the last 30 days; where an area has a main measure, the second figure says how much of that measure sits on items the other area knows."
           tools={<FactBar id="f:overlap" ctx={cards} />}
         >
           {(guide?.key_overlaps ?? []).map((o) => (
             <div key={o.left + o.right} className="rv-overlap">
               <span>
-                <b>{nameOf(o.left)}</b> and <b>{nameOf(o.right)}</b>
+                <b>{endName(o.left)}</b> ↔ <b>{endName(o.right)}</b>
               </span>
               <span className={cn("rv-fill", o.pct_of_right < 60 && "low")}>
                 <i style={{ ["--p" as string]: `${o.pct_of_right}%` }} />
                 {Math.round(o.pct_of_right)}% of codes match
               </span>
               <small className="rv-muted">
-                {fmt.exact(o.shared)} of {fmt.exact(o.right_codes)} items in {nameOf(o.right)} are also in {nameOf(o.left)}
+                {fmt.exact(o.shared)} of {fmt.exact(o.right_codes)} codes in {tableOf(o.right)} are also in {tableOf(o.left)}
                 {o.weight_pct !== undefined && (
                   <>
                     {" · "}

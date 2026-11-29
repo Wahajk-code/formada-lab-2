@@ -19,6 +19,7 @@ from typing import Any
 
 from app.domain import discovery_cards as dc
 from app.domain import issue_status as ist
+from app.domain import question_answers as qa
 
 # The standard shape a metric reads -> the area of the customer's data it comes from.
 SHAPE_AREA = {
@@ -80,6 +81,14 @@ def for_mapping(
         )
     return {
         "issues_and_decisions": issues,
+        "questions_answered": [
+            {
+                "question": a["question"],
+                "answer": a["answer"],
+                "answered_by": a.get("source", "team"),
+            }
+            for a in qa.answered(out)
+        ],
         "checks_the_team_ran": [p.get("headline") for p in (probes or []) if p.get("headline")][
             -6:
         ],

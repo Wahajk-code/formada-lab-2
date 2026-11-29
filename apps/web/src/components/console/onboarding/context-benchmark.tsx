@@ -31,7 +31,7 @@ export function ContextBenchmark({ benchmark, cards, subject = "discovery", onEx
   const what = subject === "mapping" ? "the mapping" : subject === "org" ? "the org web" : subject === "metrics" ? "the metrics plan" : subject === "rules" ? "the rules" : "the analysis";
   const point =
     benchmark.verdict === "confirmed"
-      ? `Code worked out the obvious answers from what was measured, and the AI got every one right. That is evidence it read ${subject === "mapping" ? "the customer's fields" : subject === "org" ? "the roles and the data" : subject === "metrics" ? "the roles, the templates and the data" : "the data"} properly.`
+      ? undefined
       : benchmark.verdict === "mostly"
         ? "The AI got the obvious answers right except the ones below. Check them: they are small, but they show where it read loosely."
         : `The AI got something obvious wrong, or made something up. Run ${what} again, or fix the items below, before trusting the harder parts.`;
@@ -48,7 +48,7 @@ export function ContextBenchmark({ benchmark, cards, subject = "discovery", onEx
         <Status tone={v.tone}>
           {v.word}: {benchmark.passed} of {benchmark.total} right
         </Status>
-        <span className="rv-muted">{benchmark.verdict === "confirmed" ? "No AI was used for this check." : `${benchmark.failed} to look at${benchmark.critical ? `, ${benchmark.critical} made up` : ""}.`}</span>
+        {benchmark.verdict !== "confirmed" && <span className="rv-muted">{`${benchmark.failed} to look at${benchmark.critical ? `, ${benchmark.critical} made up` : ""}.`}</span>}
       </div>
       <div className="bm-bar" role="img" aria-label={`${benchmark.passed} of ${benchmark.total} checks right`}>
         <span className={cn("bm-fill", `bm-${benchmark.verdict}`)} style={{ width: `${benchmark.score}%` }} />

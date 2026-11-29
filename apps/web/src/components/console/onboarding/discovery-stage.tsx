@@ -8,6 +8,7 @@ import {
   addDiscoveryJoin,
   applyCardChanges,
   askClient,
+  answerDiscoveryQuestion,
   askWorkspaceAI,
   discoveryChanges,
   editDiscoveryCard,
@@ -59,6 +60,7 @@ const SLASH: SlashCommand[] = [
   },
   { name: "diff", hint: "What changed since the previous scan" },
   { name: "note", hint: "Save a decision that every later run and step follows", args: "<the decision>" },
+  { name: "answer", hint: "Answer the attached question yourself, on the client's behalf", args: "<the answer>" },
   { name: "ask", hint: "Send a question to the client", args: "<the question>" },
 ];
 // Where each kind of card lives, and where the chat's sources point.
@@ -79,7 +81,7 @@ const schemaOf = (t: string) => {
 };
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-function PanelTitle({ title, description, icon, extra }: { title: string; description: string; icon: IconName; extra?: React.ReactNode }) {
+function PanelTitle({ title, description, icon, extra }: { title: string; description?: string; icon: IconName; extra?: React.ReactNode }) {
   return (
     <div className="stage-panel-heading">
       <span className="stage-heading-icon">
@@ -87,7 +89,7 @@ function PanelTitle({ title, description, icon, extra }: { title: string; descri
       </span>
       <div>
         <h3>{title}</h3>
-        <p>{description}</p>
+        {description && <p>{description}</p>}
       </div>
       {extra}
     </div>
@@ -203,7 +205,12 @@ export function DiscoveryStage({
     busy,
     pending: pendingNow,
     issueStatus: out.issue_status ?? {},
-    onIssueStatus: async (id, status, note) => {
+    questionAnswers: out.question_answers ?? {},
+    onAnswerQuestion: async (id, answer) => {
+      const res = await answerDiscoveryQuestion(workspaceId, stepId, id, answer);
+      if (res.ok) router.refresh();
+      return res.ok ? null : res.error;
+    },    onIssueStatus: async (id, status, note) => {
       const res = await setIssueDecision(workspaceId, stepId, id, status as IssueStatus, note);
       if (res.ok) router.refresh();
       return res.ok ? null : res.error;
@@ -403,6 +410,16 @@ export function DiscoveryStage({
         return res.ok ? `Saved for every later run: "${rest}". It is told to the AI on every run of every step, and you can remove it under the instructions box.` : res.error;
       });
     }
+    if (cmd === "answer") {
+      const target = named.filter((n) => n.startsWith("q:"));
+      if (target.length !== 1) return say(target.length ? "Attach one question at a time, then send /answer again." : "Attach the question you are answering with @, then send /answer and the answer.");
+      if (!rest) return say("Write the answer after /answer, for example: /answer The unmatched items are gift cards and drop-ship items.");
+      return reply(async () => {
+        const res = await answerDiscoveryQuestion(workspaceId, stepId, target[0], rest);
+        router.refresh();
+        return res.ok ? `Answered: ${labelFor(target[0]) ?? "the question"}. It is kept with your name, shown on the question, and told to the AI on the next run.` : res.error;
+      });
+    }
     if (cmd === "ask") {
       if (!rest) return say("Write the question after /ask, for example: /ask What are the items that are sold but have no stock row?");
       return reply(async () => {
@@ -532,7 +549,7 @@ export function DiscoveryStage({
   return (
     <>
       <section className="stage-panel stage-content-panel discovery-workbench">
-        <PanelTitle title="Discovery review" description="Review the scan findings and correct one section at a time." icon="database" />
+        <PanelTitle title="Discovery review" icon="database" />
         <div className="rv-scan">
           <span className="rv-scan-db">
             <Icon name="database" size={16} />
@@ -575,11 +592,6 @@ export function DiscoveryStage({
                 ? `${SECTIONS[section]}: everything is locked`
                 : `${SECTIONS[section]}: ${openCount} of ${totalIn(section)} cards open for changes`}
             </strong>
-            <p>
-              {everythingLocked
-                ? "Unlock only the cards you want to change. Hover a row, a card or a heading for its tools."
-                : "Everything else stays locked, even when you rerun or ask the chat to change things."}
-            </p>
           </div>
           {can && totalIn(section) > 0 && (
             <div className="lock-bar-actions">
@@ -597,15 +609,16 @@ export function DiscoveryStage({
 
         {section === "guide" && (
           <>
-            <ContextBenchmark benchmark={out.context_benchmark} cards={cards} />
+            {out.context_benchmark?.verdict !== "confirmed" && <ContextBenchmark benchmark={out.context_benchmark} cards={cards} />}
             <FullGuide out={out} guide={guide} cards={cards} onResolve={() => setSection("gaps")} />
+            {out.context_benchmark?.verdict === "confirmed" && <ContextBenchmark benchmark={out.context_benchmark} cards={cards} />}
           </>
         )}
 
         {section === "relationships" && (
           <div className="rv">
             <ViewDiagram out={out} guide={guide} cards={cards} />
-            <Section icon="network" title="How the directly-read tables join" point="Tables we read straight from the warehouse, not through a view. Mapping uses these joins to add names, locations and dates to every row. A wrong join gives wrong numbers, so check the low ones first.">
+            <Section icon="network" title="How the directly-read tables join">
               {joinCards.length ? (
                 (out.tables as any[])
                   .filter((t) => (t.joins ?? []).length)
@@ -665,7 +678,6 @@ export function DiscoveryStage({
               icon="message-square"
               title="Questions"
               count={out.questions.length}
-              point="Answers we need before mapping can be trusted. Send the customer's questions from here; they reply in the customer app."
               tools={<GroupBar gid="g:questions" ctx={cards} />}
             >
               <div className="rv-items">
@@ -698,7 +710,7 @@ export function DiscoveryStage({
                 {!out.questions.length && <p className="stage-helper">No open questions.</p>}
               </div>
             </Section>
-            <Section id="rv-coverage" icon="target" title="Data we do not fully have" count={gaps.length} point="Kinds of data that are only partly there or not found. Metrics that need them stay off until they are resolved.">
+            <Section id="rv-coverage" icon="target" title="Data we do not fully have" count={gaps.length}>
               {gaps.length ? (
                 <ul className="rv-covs">
                   {gaps.map((g) => (
@@ -714,7 +726,6 @@ export function DiscoveryStage({
               icon="danger-circle"
               title="Issues that change the numbers"
               count={issues.filter((q) => q.severity !== "low").length}
-              point="High and medium data issues, each with how mapping handles it. Check the handling is right."
             >
               <div className="rv-items">
                 {issues
@@ -772,7 +783,7 @@ export function DiscoveryStage({
           onAsk={(text) => ask(text)}
           onRerun={rerun}
           onChange={change}
-          commands={["lock", "unlock", "remove", "check", "diff", "note", "ask"]}
+          commands={["lock", "unlock", "remove", "check", "diff", "note", "answer", "ask"]}
           slash={SLASH}
           help={DISCOVERY_HELP}
           onJump={jumpTo}
@@ -781,6 +792,17 @@ export function DiscoveryStage({
             router.refresh();
             return res.ok ? null : res.error;
           }}
+          onAnswer={
+            context.filter((c) => c.id.startsWith("q:")).length === 1
+              ? async (text) => {
+                  const target = context.find((c) => c.id.startsWith("q:"))!.id;
+                  const res = await answerDiscoveryQuestion(workspaceId, stepId, target, text);
+                  if (res.ok) router.refresh();
+                  return res.ok ? null : res.error;
+                }
+              : undefined
+          }
+          answerLabel={context.find((c) => c.id.startsWith("q:"))?.label}
           onSaveNote={async (text) => {
             const res = await saveNote(workspaceId, text, null, "chat");
             router.refresh();

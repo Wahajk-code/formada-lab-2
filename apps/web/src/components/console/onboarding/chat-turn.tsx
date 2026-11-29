@@ -20,6 +20,8 @@ export function ChatTurn({
   onJump,
   onAskClient,
   onSaveNote,
+  onAnswer,
+  answerLabel,
 }: {
   turn: AssistantTurn;
   canEdit: boolean;
@@ -34,11 +36,14 @@ export function ChatTurn({
   onAskClient?: (text: string) => Promise<string | null>;
   /** Keep a decision for every later run. Returns an error message, or null when saved. */
   onSaveNote?: (text: string) => Promise<string | null>;
+  /** Record this reply as our answer to the question in context. */
+  onAnswer?: (text: string) => Promise<string | null>;
+  answerLabel?: string;
 }) {
-  const [action, setAction] = useState<null | "ask" | "note">(null);
+  const [action, setAction] = useState<null | "ask" | "note" | "answer">(null);
   const [actionText, setActionText] = useState("");
   const [actionState, setActionState] = useState<{ busy: boolean; msg: string | null; ok: boolean }>({ busy: false, msg: null, ok: false });
-  const openAction = (kind: "ask" | "note") => {
+  const openAction = (kind: "ask" | "note" | "answer") => {
     setAction(kind);
     setActionText(turn.text.split(/\n\s*\n/)[0].slice(0, 600));
     setActionState({ busy: false, msg: null, ok: false });
@@ -47,8 +52,12 @@ export function ChatTurn({
     const text = actionText.trim();
     if (!text || !action) return;
     setActionState({ busy: true, msg: null, ok: false });
-    const err = await (action === "ask" ? onAskClient?.(text) : onSaveNote?.(text));
-    setActionState({ busy: false, msg: err ?? (action === "ask" ? "Sent to the client. You can follow it in the Questions panel." : "Saved. Every later run of this step follows it."), ok: !err });
+    const err = await (action === "ask" ? onAskClient?.(text) : action === "answer" ? onAnswer?.(text) : onSaveNote?.(text));
+    setActionState({
+      busy: false,
+      msg: err ?? (action === "ask" ? "Sent to the client. You can follow it in the Questions panel." : action === "answer" ? "Recorded as our answer. It is shown on the question and told to the AI." : "Saved. Every later run of this step follows it."),
+      ok: !err,
+    });
     if (!err) window.setTimeout(() => setAction(null), 1800);
   };
   const [copied, setCopied] = useState(false);
@@ -94,6 +103,11 @@ export function ChatTurn({
       {turn.role === "assistant" && onAskClient && turn.text.length > 30 && (
         <button type="button" onClick={() => openAction("ask")} title="Turn this into a question for the client">
           <Icon name="send" size={14} /> Ask the client
+        </button>
+      )}
+      {turn.role === "assistant" && onAnswer && turn.text.length > 30 && (
+        <button type="button" onClick={() => openAction("answer")} title="Record this as our answer to the question you are discussing">
+          <Icon name="check" size={14} /> Use as our answer
         </button>
       )}
       {turn.role === "assistant" && onSaveNote && turn.text.length > 30 && (
@@ -175,17 +189,17 @@ export function ChatTurn({
         </article>
         {tools}
         {action && (
-          <div className="turn-composer" role="group" aria-label={action === "ask" ? "Ask the client" : "Save as a note"}>
-            <strong>{action === "ask" ? "Question for the client" : "Decision to save for every later run"}</strong>
+          <div className="turn-composer" role="group" aria-label={action === "ask" ? "Ask the client" : action === "answer" ? "Answer the question" : "Save as a note"}>
+            <strong>{action === "ask" ? "Question for the client" : action === "answer" ? `Our answer to: ${answerLabel ?? "the question"}` : "Decision to save for every later run"}</strong>
             <textarea value={actionText} maxLength={action === "ask" ? 2000 : 1000} onChange={(e) => setActionText(e.target.value)} aria-label="Edit before sending" />
-            <small>{action === "ask" ? "The client sees this in their onboarding. Edit it so it stands on its own." : "Saved decisions are told to the AI on every run of this step and the steps after it. You can remove one at any time."}</small>
+            <small>{action === "ask" ? "The client sees this in their onboarding. Edit it so it stands on its own." : action === "answer" ? "This is our team answering for the client. Edit it so it is exactly what we decided." : "Saved decisions are told to the AI on every run of this step and the steps after it. You can remove one at any time."}</small>
             <div className="turn-edit-actions">
               {actionState.msg && <small role="status">{actionState.msg}</small>}
               <button type="button" className="btn btn-secondary" onClick={() => setAction(null)} disabled={actionState.busy}>
                 Cancel
               </button>
               <button type="button" className="btn btn-primary" onClick={() => void runAction()} disabled={actionState.busy || !actionText.trim() || actionState.ok}>
-                {actionState.busy ? <span className="btn-spinner" aria-hidden="true" /> : null} {action === "ask" ? "Send to the client" : "Save note"}
+                {actionState.busy ? <span className="btn-spinner" aria-hidden="true" /> : null} {action === "ask" ? "Send to the client" : action === "answer" ? "Save our answer" : "Save note"}
               </button>
             </div>
           </div>

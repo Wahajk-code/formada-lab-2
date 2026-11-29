@@ -31,6 +31,10 @@ export type CardCtx = {
   issueStatus?: Record<string, { status: string; note?: string; by?: string }>;
   /** Record a decision on an issue. Returns an error message, or null when saved. */
   onIssueStatus?: (id: string, status: string, note: string) => Promise<string | null>;
+  /** The answers our team gave to the guide's questions, by card id. */
+  questionAnswers?: Record<string, { answer: string; by?: string; at?: string; source?: string }>;
+  /** Answer a question ourselves (or reopen it with null). Returns an error message, or null when saved. */
+  onAnswerQuestion?: (id: string, answer: string | null) => Promise<string | null>;
   editing: string | null;
   setEditing: (id: string | null) => void;
   /** The tables of the scan, for choosing the far end of a relationship. */

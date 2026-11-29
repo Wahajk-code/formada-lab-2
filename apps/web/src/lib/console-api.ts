@@ -1061,6 +1061,8 @@ export const consoleApi = {
     send<CardSuggestion>("POST", `/workspaces/${id}/onboarding/discovery/${stepId}/cards/suggest`, { card_ids: cardIds, instruction, unlock }),
   applyCards: (id: string, stepId: string, changes: { card_id: string; field: string; value: unknown }[], note: string, confirmLarge: boolean, unlock: string[] = []) =>
     send<{ status: string; step_id: string }>("POST", `/workspaces/${id}/onboarding/discovery/${stepId}/cards/apply`, { changes, note, confirm_large: confirmLarge, unlock }),
+  answerQuestion: (id: string, stepId: string, questionId: string, answer: string | null) =>
+    send<{ status: string; step_id: string }>("POST", `/workspaces/${id}/onboarding/discovery/${stepId}/questions/answer`, { question_id: questionId, answer }),
   chat: (id: string) => request<{ turns: Record<string, unknown>[] }>(`/workspaces/${id}/onboarding/chat`),
   appendChat: (id: string, turns: Record<string, unknown>[]) =>
     send<{ saved: number }>("POST", `/workspaces/${id}/onboarding/chat`, { turns }),

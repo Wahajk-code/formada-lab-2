@@ -23,7 +23,7 @@ from app.core.errors import Conflict, Invalid, NotFound
 from app.core.logging import get_logger
 from app.domain import discovery_benchmark as benchmark
 from app.domain import discovery_cards as dc
-from app.domain import discovery_diff, issue_status
+from app.domain import discovery_diff, issue_status, question_answers
 from app.domain import onboarding as ob
 from app.domain.config import SCHEMA, coerce
 from app.integrations.llm import get_llm
@@ -954,6 +954,35 @@ async def set_issue_status(
         "issue_status": data.get("issue_status", {}),
         "summary": issue_status.summary(data),
     }
+
+
+async def answer_question(
+    actor: str, tenant_id: uuid.UUID, step_id: uuid.UUID, qid: str, answer: str | None
+) -> dict[str, Any]:
+    """Answer one of the guide's questions ourselves, or reopen it (no answer). The answer is the
+    team's, given on the client's behalf, and is kept with who gave it."""
+    base = await _cards_base(tenant_id, step_id)
+    try:
+        data = question_answers.set_answer(
+            base.output or {}, qid, answer, actor, datetime.now(UTC).isoformat()
+        )
+    except ValueError as exc:
+        raise Invalid(str(exc)) from exc
+    asked = next(
+        (
+            q["question"]
+            for q in data.get("questions", [])
+            if question_answers.question_id(q) == qid
+        ),
+        qid,
+    )
+    what = (
+        f"question answered: {asked[:120]}"
+        if answer and answer.strip()
+        else f"question reopened: {asked[:120]}"
+    )
+    saved = await _save_cards(actor, tenant_id, base, data, what, [qid])
+    return {**saved, "answers": data.get("question_answers", {})}
 
 
 async def changes_since_last(tenant_id: uuid.UUID) -> dict[str, Any]:
