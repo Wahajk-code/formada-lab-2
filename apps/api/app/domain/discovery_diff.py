@@ -7,9 +7,79 @@ figures. The comparison is made by code on the two answers and the two profiles 
 from, so it never depends on the AI's wording.
 """
 
+import re
 from typing import Any
 
 from app.domain import discovery_cards as dc
+
+STOP = frozenset(
+    [
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "in",
+        "is",
+        "it",
+        "its",
+        "of",
+        "on",
+        "or",
+        "the",
+        "to",
+        "was",
+        "were",
+        "with",
+        "no",
+        "not",
+    ]
+)
+
+
+def _words(text: Any) -> set[str]:
+    """The distinctive words of a sentence, crudely stemmed, so "Copied stock rows" and "Copies and
+    back-filled stock rows" share what they are about."""
+    found = re.findall(r"[a-z0-9]+", str(text).lower())
+    return {w[:-1][:5] if len(w) > 3 and w.endswith("s") else w[:5] for w in found if w not in STOP}
+
+
+def _alike(a: set[str], b: set[str]) -> float:
+    return len(a & b) / len(a | b) if a | b else 0.0
+
+
+def _pair(
+    old: list[dict[str, Any]], new: list[dict[str, Any]], key: str, threshold: float
+) -> tuple[list[tuple[dict[str, Any], dict[str, Any]]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Match each new item with the old one it is the same thing as: the same title, else the most
+    similar wording. Wording only: two different problems about the same columns stay two issues, because
+    hiding a new issue is the worst thing a comparison can do. What is left over is new, or gone."""
+    # Every possible match with how alike the two are, best first, so the closest pairs are made
+    # before a weaker one can take an old item that belongs to a better match.
+    candidates = []
+    for ni, n in enumerate(new):
+        for oi, o in enumerate(old):
+            exact = str(o[key]).strip().lower() == str(n[key]).strip().lower()
+            sim = 1.0 if exact else _alike(_words(o[key]), _words(n[key]))
+            if sim >= threshold:
+                candidates.append((sim, ni, oi))
+    taken_new: set[int] = set()
+    taken_old: set[int] = set()
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for _sim, ni, oi in sorted(candidates, key=lambda c: (-c[0], c[1], c[2])):
+        if ni in taken_new or oi in taken_old:
+            continue
+        taken_new.add(ni)
+        taken_old.add(oi)
+        pairs.append((old[oi], new[ni]))
+    fresh = [n for i, n in enumerate(new) if i not in taken_new]
+    free = [o for i, o in enumerate(old) if i not in taken_old]
+    return pairs, fresh, free
 
 
 def _by(items: list[dict[str, Any]], key: str) -> dict[str, dict[str, Any]]:
@@ -79,18 +149,19 @@ def diff(
             )
 
     # issues
-    oi = {i["title"].strip().lower(): i for i in old.get("quality_issues", [])}
-    ni = {i["title"].strip().lower(): i for i in new.get("quality_issues", [])}
-    for key, i in ni.items():
-        if key not in oi:
-            changes["issues"].append(f"New {i.get('severity', '')} issue: {i['title']}.")
-        elif oi[key].get("severity") != i.get("severity"):
+    # An issue the AI only worded differently is the same issue: it is not "new" and "gone".
+    same, fresh_issues, gone_issues = _pair(
+        old.get("quality_issues", []), new.get("quality_issues", []), "title", 0.4
+    )
+    for was, now in same:
+        if was.get("severity") != now.get("severity"):
             changes["issues"].append(
-                f"{i['title']}: {oi[key].get('severity')} before, {i.get('severity')} now."
+                f"{now['title']}: {was.get('severity')} before, {now.get('severity')} now."
             )
-    for key, i in oi.items():
-        if key not in ni:
-            changes["issues"].append(f"No longer listed ({i.get('severity', '')}): {i['title']}.")
+    for i in fresh_issues:
+        changes["issues"].append(f"New {i.get('severity', '')} issue: {i['title']}.")
+    for i in gone_issues:
+        changes["issues"].append(f"No longer listed ({i.get('severity', '')}): {i['title']}.")
 
     # measured data
     of, nf = _facts(old_profile), _facts(new_profile)
@@ -122,11 +193,11 @@ def diff(
             )
 
     # questions to the client
-    oq = {q["question"].strip().lower() for q in old.get("questions", [])}
-    nq = {q["question"].strip().lower(): q for q in new.get("questions", [])}
-    for key, q in nq.items():
-        if key not in oq:
-            changes["questions"].append(f"New question: {q['question']}")
+    _, fresh_questions, _ = _pair(
+        old.get("questions", []), new.get("questions", []), "question", 0.5
+    )
+    for q in fresh_questions:
+        changes["questions"].append(f"New question: {q['question']}")
 
     if (old.get("summary") or "").strip() != (new.get("summary") or "").strip():
         changes["guide wording"].append("The summary was rewritten.")

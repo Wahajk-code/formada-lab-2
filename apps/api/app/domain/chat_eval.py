@@ -32,7 +32,8 @@ ADMITS_MISSING = re.compile(
     r"no (?:data|figure|number|information) (?:on|about|for|in)|"
     rf"does not (?:hold|contain|include|say|show)|do not have|don{APOS}?t have|"
     r"cannot (?:find|see|tell)|not (?:available|measured|stated|given|provided)|"
-    r"(?:was|were|are|is) not (?:measured|read|provided))\b",
+    r"(?:was|were|are|is) not (?:measured|read|provided)|"
+    r"none (?:that|of the|of them)|nothing (?:in|about|that|tracks|holds))\b",
     re.I,
 )
 SUGGESTION = re.compile(r"\bmy suggestion\b", re.I)
