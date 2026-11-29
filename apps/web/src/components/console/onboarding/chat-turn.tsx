@@ -17,6 +17,9 @@ export function ChatTurn({
   elsewhere,
   onResend,
   onProgress,
+  onJump,
+  onAskClient,
+  onSaveNote,
 }: {
   turn: AssistantTurn;
   canEdit: boolean;
@@ -25,7 +28,29 @@ export function ChatTurn({
   /** Ask again with this text, from this message on. */
   onResend: (text: string) => void;
   onProgress: () => void;
+  /** Take the person to what an attachment or a source points at, and light it up. */
+  onJump?: (target: { id?: string; source?: string }) => void;
+  /** Turn an answer into a question for the client. Returns an error message, or null when sent. */
+  onAskClient?: (text: string) => Promise<string | null>;
+  /** Keep a decision for every later run. Returns an error message, or null when saved. */
+  onSaveNote?: (text: string) => Promise<string | null>;
 }) {
+  const [action, setAction] = useState<null | "ask" | "note">(null);
+  const [actionText, setActionText] = useState("");
+  const [actionState, setActionState] = useState<{ busy: boolean; msg: string | null; ok: boolean }>({ busy: false, msg: null, ok: false });
+  const openAction = (kind: "ask" | "note") => {
+    setAction(kind);
+    setActionText(turn.text.split(/\n\s*\n/)[0].slice(0, 600));
+    setActionState({ busy: false, msg: null, ok: false });
+  };
+  const runAction = async () => {
+    const text = actionText.trim();
+    if (!text || !action) return;
+    setActionState({ busy: true, msg: null, ok: false });
+    const err = await (action === "ask" ? onAskClient?.(text) : onSaveNote?.(text));
+    setActionState({ busy: false, msg: err ?? (action === "ask" ? "Sent to the client. You can follow it in the Questions panel." : "Saved. Every later run of this step follows it."), ok: !err });
+    if (!err) window.setTimeout(() => setAction(null), 1800);
+  };
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(turn.text);
@@ -64,6 +89,16 @@ export function ChatTurn({
       {turn.role === "user" && canResend && (
         <button type="button" onClick={open}>
           <Icon name="edit" size={14} /> Edit
+        </button>
+      )}
+      {turn.role === "assistant" && onAskClient && turn.text.length > 30 && (
+        <button type="button" onClick={() => openAction("ask")} title="Turn this into a question for the client">
+          <Icon name="send" size={14} /> Ask the client
+        </button>
+      )}
+      {turn.role === "assistant" && onSaveNote && turn.text.length > 30 && (
+        <button type="button" onClick={() => openAction("note")} title="Keep this as a decision every later run follows">
+          <Icon name="pen" size={14} /> Save as note
         </button>
       )}
     </div>
@@ -110,7 +145,13 @@ export function ChatTurn({
               {(turn.attached ?? []).map((a) => (
                 <span key={a.id} className="mention-chip is-sent">
                   <span aria-hidden="true">@</span>
-                  {a.label}
+                  {onJump ? (
+                    <button type="button" className="chip-jump" onClick={() => onJump({ id: a.id })} title="Show where this is on the page">
+                      {a.label}
+                    </button>
+                  ) : (
+                    a.label
+                  )}
                 </span>
               ))}
             </div>
@@ -130,9 +171,25 @@ export function ChatTurn({
         <article>
           <strong>Formada assistant</strong>
           <ChatText text={turn.text} at={turn.at} onProgress={onProgress} />
-          {turn.check && <AnswerCheckLine check={turn.check} audience="team" />}
+          {turn.check && <AnswerCheckLine check={turn.check} audience="team" onJump={onJump ? (source) => onJump({ source }) : undefined} />}
         </article>
         {tools}
+        {action && (
+          <div className="turn-composer" role="group" aria-label={action === "ask" ? "Ask the client" : "Save as a note"}>
+            <strong>{action === "ask" ? "Question for the client" : "Decision to save for every later run"}</strong>
+            <textarea value={actionText} maxLength={action === "ask" ? 2000 : 1000} onChange={(e) => setActionText(e.target.value)} aria-label="Edit before sending" />
+            <small>{action === "ask" ? "The client sees this in their onboarding. Edit it so it stands on its own." : "Saved decisions are told to the AI on every run of this step and the steps after it. You can remove one at any time."}</small>
+            <div className="turn-edit-actions">
+              {actionState.msg && <small role="status">{actionState.msg}</small>}
+              <button type="button" className="btn btn-secondary" onClick={() => setAction(null)} disabled={actionState.busy}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => void runAction()} disabled={actionState.busy || !actionText.trim() || actionState.ok}>
+                {actionState.busy ? <span className="btn-spinner" aria-hidden="true" /> : null} {action === "ask" ? "Send to the client" : "Save note"}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </li>
   );

@@ -284,7 +284,7 @@ export function FactBar({ id, ctx, note = "Measured" }: { id: string; ctx?: Pick
   if (!ctx) return null;
   const asked = ctx.mentioned.has(id);
   return (
-    <div className="card-bar card-float" role="toolbar" aria-label="Tools">
+    <div className="card-bar card-float" role="toolbar" aria-label="Tools" data-card-id={id}>
       {note && (
         <span className="card-fact-note" title={note === "Measured" ? "Measured from the warehouse. It cannot be edited." : undefined}>
           <Icon name="chart-bar" size={13} /> {note}

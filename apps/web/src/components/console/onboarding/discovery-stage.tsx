@@ -2,24 +2,28 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- agent outputs are schema-checked JSON */
 
 import { useRouter } from "next/navigation";
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 
 import {
   addDiscoveryJoin,
   applyCardChanges,
   askClient,
   askWorkspaceAI,
+  discoveryChanges,
   editDiscoveryCard,
   lockDiscoveryCard,
   removeDiscoveryJoin,
   addDiscoveryLink,
   reviseDiscoverySection,
+  runDiscoveryCheck,
+  saveNote,
+  setIssueDecision,
   suggestCardChanges,
 } from "@/app/console-actions";
 import { AddJoin, CardBar, CardEditor, ChangeReview, GroupBar, type CardCtx } from "@/components/console/onboarding/card-tools";
 import { ChatJump } from "@/components/console/onboarding/chat-jump";
 import { appendTurns, truncateTurns, useChatTurns } from "@/lib/chat-store";
-import { contextOf, idsToSend, missingNote, questionWithMentions, type ChatCommand } from "@/lib/mentions";
+import { contextOf, idsToSend, missingNote, questionWithMentions, type ChatCommand, type SlashCommand } from "@/lib/mentions";
 import { cardId, cardList, groupIndex, type CardSuggestion } from "@/lib/discovery-cards";
 import { ContextBenchmark } from "@/components/console/onboarding/context-benchmark";
 import { ViewDiagram } from "@/components/console/onboarding/view-diagram";
@@ -29,7 +33,7 @@ import { CoverageRow, FullGuide, IssueRow, QuestionRow } from "@/components/cons
 import { fmt, humanName, makeNamer, Section, Status, Sub } from "@/components/console/onboarding/review-kit";
 import { Icon, type IconName } from "@/components/ui/icon";
 import type { AssistantTurn } from "@/lib/client-api";
-import type { OnboardingGuide } from "@/lib/console-api";
+import type { IssueStatus, OnboardingGuide } from "@/lib/console-api";
 
 type Section = "guide" | "relationships" | "gaps";
 
@@ -38,6 +42,35 @@ const STARTERS: Record<Section, string[]> = {
   guide: ["What is the main table and why?", "Which table holds the stock counts?"],
   relationships: ["Which join needs review?", "How do the tables connect?"],
   gaps: ["Why is this area missing?", "What should we ask the customer?"],
+};
+const SLASH: SlashCommand[] = [
+  { name: "change", hint: "Have the AI change what you attached. Locked cards it names open after you confirm.", args: "<what should change>" },
+  { name: "lock", hint: "Lock what you attached" },
+  { name: "unlock", hint: "Unlock what you attached" },
+  { name: "remove", hint: "Remove an attached relationship or link" },
+  {
+    name: "check",
+    hint: "Run a read-only check on the customer's warehouse",
+    options: [
+      { value: "unmatched", hint: "Which sold items have no stock row, and how much they sell" },
+      { value: "values", hint: "The most common values of one field: /check values TABLE.FIELD" },
+    ],
+  },
+  { name: "diff", hint: "What changed since the previous scan" },
+  { name: "note", hint: "Save a decision that every later run and step follows", args: "<the decision>" },
+  { name: "ask", hint: "Send a question to the client", args: "<the question>" },
+];
+// Where each kind of card lives, and where the chat's sources point.
+const TAB_OF_PREFIX: Record<string, Section> = { o: "guide", t: "guide", v: "guide", f: "guide", j: "relationships", l: "relationships", i: "gaps", c: "gaps", q: "gaps" };
+const SOURCE_TARGET: Record<string, { tab: Section; el?: string }> = {
+  "data_guide.quality_issues": { tab: "gaps", el: "rv-issues" },
+  "data_guide.questions": { tab: "gaps", el: "rv-questions" },
+  "data_guide.coverage": { tab: "gaps", el: "rv-coverage" },
+  "data_guide.item_code_matches": { tab: "guide", el: "rv-overlap" },
+  "data_guide.semantic_views": { tab: "guide" },
+  "data_guide.tables": { tab: "guide" },
+  links: { tab: "relationships", el: "rv-view-diagram" },
+  warehouse_profile: { tab: "guide" },
 };
 const schemaOf = (t: string) => {
   const parts = t.split(".");
@@ -130,6 +163,9 @@ export function DiscoveryStage({
   const setSuggestion = (data: CardSuggestion | null) => setSaved(data ? { stepId, data } : null);
   const [applying, setApplying] = useState(false);
   const [busy, start] = useTransition();
+  // The card or block whose lock is changing right now: its button shows the work, and it ends when
+  // the new version of the guide arrives (or after a while, so a failure never leaves it spinning).
+  const [pendingLock, setPendingLock] = useState<{ id: string; lock: boolean } | null>(null);
   const unlocked = new Set<string>(out.unlocked_cards ?? []);
   const groups = useMemo(() => groupIndex(out), [out]);
   const cardRefs = useMemo(() => cardList(out), [out]);
@@ -139,7 +175,21 @@ export function DiscoveryStage({
   const openCount = openIn(section);
   const everythingLocked = openCount === 0;
   const facts = useMemo(() => factList(guide), [guide]);
-  const mentions = mentioned.filter((id) => id in groups || cardRefs.some((c) => c.id === id) || facts.some((f) => f.id === id));
+  // Done once the new guide shows the state that was asked for. Until then the button works; the
+  // clean-up runs in a timer, so a failure can never leave it spinning for good.
+  const lockDone = (() => {
+    if (!pendingLock) return false;
+    const members = groups[pendingLock.id]?.members ?? [pendingLock.id];
+    const now = members.filter((m) => unlocked.has(m)).length;
+    return pendingLock.lock ? now === 0 : now === members.length;
+  })();
+  const pendingNow = pendingLock && !lockDone ? pendingLock : null;
+  useEffect(() => {
+    if (!pendingLock) return;
+    const t = window.setTimeout(() => setPendingLock(null), lockDone ? 0 : 15000);
+    return () => window.clearTimeout(t);
+  }, [pendingLock, lockDone]);
+  const mentions = mentioned.filter((id) => id in groups || cardRefs.some((c) => c.id === id) || facts.some((f) => f.id === id) || /^f:(vfield|column):/.test(id));
   // Measured facts can be asked about, never changed: only cards count as changes.
   const editable = mentions.filter((id) => !id.startsWith("f:"));
   const mention = (id: string) => setMentioned((cur) => (cur.includes(id) || cur.length >= 8 ? cur : [...cur, id]));
@@ -149,6 +199,13 @@ export function DiscoveryStage({
     groups,
     mentioned: new Set(mentions),
     busy,
+    pending: pendingNow,
+    issueStatus: out.issue_status ?? {},
+    onIssueStatus: async (id, status, note) => {
+      const res = await setIssueDecision(workspaceId, stepId, id, status as IssueStatus, note);
+      if (res.ok) router.refresh();
+      return res.ok ? null : res.error;
+    },
     editing,
     setEditing,
     tables: (out.tables as any[]).map((t) => t.table),
@@ -159,8 +216,10 @@ export function DiscoveryStage({
       return res.ok ? null : res.error;
     },
     onLock: (id, lock) => {
+      setPendingLock({ id, lock });
       void lockDiscoveryCard(workspaceId, stepId, id, lock).then((res) => {
         if (res.ok) router.refresh();
+        else setPendingLock(null);
       });
     },
     onMention: mention,
@@ -219,7 +278,11 @@ export function DiscoveryStage({
   // One conversation for the whole onboarding: each message remembers the page it was written on.
   const scopeName = (s: Section) => `Discovery / ${SECTIONS[s]}`;
   const push = (s: Section, ...more: AssistantTurn[]) => appendTurns(workspaceId, scopeName(s), ...more);
-  const labelFor = (id: string) => cardRefs.find((c) => c.id === id)?.label ?? facts.find((f) => f.id === id)?.label ?? groups[id]?.label;
+  const labelFor = (id: string) =>
+    cardRefs.find((c) => c.id === id)?.label ??
+    facts.find((f) => f.id === id)?.label ??
+    groups[id]?.label ??
+    (/^f:(vfield|column):/.test(id) ? id.replace(/^f:(vfield|column):/, "").split(".").slice(-2).join(".") : undefined);
   const attachedOf = (ids: string[]) => ids.map((id) => ({ id, label: labelFor(id) ?? id }));
 
   const ask = (text: string, again?: { history: AssistantTurn[]; cards: string[]; attached: { id: string; label: string }[] }) => {
@@ -247,7 +310,7 @@ export function DiscoveryStage({
   };
 
   // Changes only ever touch cards, never measured facts, and the team approves each one.
-  const rerun = (text: string, again?: { cards: string[]; attached?: { id: string; label: string }[] }) => {
+  const rerun = (text: string, again?: { cards: string[]; attached?: { id: string; label: string }[]; unlock?: boolean }) => {
     const s = section;
     const cardIds = (again?.cards ?? editable).filter((id) => !id.startsWith("f:") && !id.startsWith("m:"));
     const shown = again?.attached ?? attachedOf(cardIds);
@@ -255,7 +318,7 @@ export function DiscoveryStage({
     if (cardIds.length) {
       // Only the cards named with @ may change, and the team approves each change.
       start(async () => {
-        const res = await suggestCardChanges(workspaceId, stepId, cardIds, text);
+        const res = await suggestCardChanges(workspaceId, stepId, cardIds, text, Boolean(again?.unlock));
         push(
           s,
           { role: "user", text, intent: "suggest", cards: cardIds, attached: shown },
@@ -263,7 +326,9 @@ export function DiscoveryStage({
             role: "assistant",
             text: res.ok
               ? res.data!.changes.length
-                ? `I suggest ${res.data!.changes.length} ${res.data!.changes.length === 1 ? "change" : "changes"}. Nothing is saved until you apply them.`
+                ? `I suggest ${res.data!.changes.length} ${res.data!.changes.length === 1 ? "change" : "changes"}. Nothing is saved until you apply them.${
+                    res.data!.will_unlock?.length ? ` ${res.data!.will_unlock.length === 1 ? "1 of those cards is" : `${res.data!.will_unlock.length} of those cards are`} locked: applying opens ${res.data!.will_unlock.length === 1 ? "it" : "them"} once you confirm below.` : ""
+                  }`
                 : "I found nothing to change on those cards."
               : res.error,
           },
@@ -301,8 +366,8 @@ export function DiscoveryStage({
     };
     if (!text) return say("Say what should change after /change, for example: /change mark receipts as ready.");
     if (!target.length && named.length) return say("What is attached cannot be changed here: facts are measured from the warehouse, and mapping links change on the Mapping step. Attach a card to change it.");
-    if (!target.length && everythingLocked) return say("Everything in this tab is locked and nothing is attached, so there is nothing I may change. Unlock a card or attach one with @, then try again.");
-    rerun(text, { cards: target, attached: attachedOf(target) });
+    if (!target.length) return say("Nothing is attached, so there is nothing for me to change. Attach the card with @ (locked cards are fine: I will ask before opening them), then send /change again.");
+    rerun(text, { cards: target, attached: attachedOf(target), unlock: true });
   };
 
   // One click: attach the item and ask for a plain-words explanation of it.
@@ -316,6 +381,45 @@ export function DiscoveryStage({
     const typed = `/${cmd}${rest ? ` ${rest}` : ""}`;
     const say = (reply: string) => push(section, { role: "user", text: typed, intent: "revise", attached: attachedOf(named) }, { role: "assistant", text: reply });
     if (cmd === "confirm") return say("Discovery has nothing to confirm one by one. Unlock a card to change it, or complete the step when you are happy with it. Links are confirmed in Mapping.");
+    const reply = (work: () => Promise<string>) => {
+      setThinking(true);
+      start(async () => {
+        const text = await work();
+        push(section, { role: "user", text: typed, intent: "ask", attached: attachedOf(named) }, { role: "assistant", text });
+        setThinking(false);
+      });
+    };
+    if (cmd === "diff") return reply(async () => {
+      const res = await discoveryChanges(workspaceId);
+      return res.ok ? res.data!.text : res.error;
+    });
+    if (cmd === "note") {
+      if (!rest) return say("Write the decision after /note, for example: /note Stock rows before March are carried forward: ignore them.");
+      return reply(async () => {
+        const res = await saveNote(workspaceId, rest, null, "chat");
+        router.refresh();
+        return res.ok ? `Saved for every later run: "${rest}". It is told to the AI on every run of every step, and you can remove it under the instructions box.` : res.error;
+      });
+    }
+    if (cmd === "ask") {
+      if (!rest) return say("Write the question after /ask, for example: /ask What are the items that are sold but have no stock row?");
+      return reply(async () => {
+        const res = await askClient(workspaceId, "discovery", rest.slice(0, 120), rest);
+        router.refresh();
+        return res.ok ? "Sent to the client. You can follow it in the Questions panel." : res.error;
+      });
+    }
+    if (cmd === "check") {
+      const [kind, field] = rest.split(/\s+/);
+      if (!kind) return say("Say which check: /check unmatched (sold items with no stock row), or /check values TABLE.FIELD (the most common values of a field).");
+      const attachedTable = named.find((n) => n.startsWith("f:vtable:"))?.slice("f:vtable:".length);
+      const args: Record<string, string> = kind === "values" ? { field: field ?? "", fact: attachedTable ?? "" } : {};
+      return reply(async () => {
+        const res = await runDiscoveryCheck(workspaceId, stepId, kind, args);
+        router.refresh();
+        return res.ok ? res.data!.text : res.error;
+      });
+    }
     if (!can) return say("This step cannot be changed right now: it is complete, or it has no open proposal.");
     if (!ids.length) return say(`Attach what you want to ${cmd} with @, then send /${cmd} again.`);
     setThinking(true);
@@ -364,6 +468,7 @@ export function DiscoveryStage({
       picked.map((c) => ({ card_id: c.card_id, field: c.field, value: c.after })),
       suggestion.note,
       confirmLarge,
+      (suggestion.will_unlock ?? []).map((u) => u.card_id).filter((id) => picked.some((c) => c.card_id === id)),
     ).then((res) => {
       setApplying(false);
       push(section, {
@@ -377,11 +482,49 @@ export function DiscoveryStage({
     });
   };
 
-  const setAll = (lock: boolean) =>
-    start(async () => {
-      const res = await lockDiscoveryCard(workspaceId, stepId, `g:section:${section}`, lock);
+  const setAll = (lock: boolean) => {
+    const id = `g:section:${section}`;
+    setPendingLock({ id, lock });
+    void lockDiscoveryCard(workspaceId, stepId, id, lock).then((res) => {
       if (res.ok) router.refresh();
+      else setPendingLock(null);
     });
+  };
+  const allBusy = pendingNow?.id === `g:section:${section}`;
+
+  // Take the person to what a chip or a source points at, and light it up. The tab changes first, and
+  // the line is looked for until it is on the page.
+  const jumpTo = ({ id, source }: { id?: string; source?: string }) => {
+    let tab: Section = section;
+    let el: string | null = null;
+    if (id) {
+      if (id.startsWith("g:")) {
+        const kind = id.split(":")[1];
+        tab = kind === "joins" || kind === "links" ? "relationships" : kind === "questions" || kind === "coverage" || kind === "issues" ? "gaps" : "guide";
+      } else tab = TAB_OF_PREFIX[id[0]] ?? section;
+      if (id.startsWith("f:links") || id === "f:overlap") tab = "guide";
+    } else if (source) {
+      const t = SOURCE_TARGET[source] ?? (source.startsWith("data_guide") ? { tab: "guide" as Section } : null);
+      if (!t) return;
+      tab = t.tab;
+      el = t.el ?? null;
+    }
+    setSection(tab);
+    let tries = 0;
+    const find = () => {
+      const target = id ? document.querySelector(`[data-card-id="${CSS.escape(id)}"]`) : el ? document.getElementById(el) : document.querySelector(".discovery-workbench");
+      const box = target ? (id ? (target.closest(".card-hover, .rv-item, .rv-block, article, li, tr") ?? target.parentElement) : target) : null;
+      if (box) {
+        const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        box.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "center" });
+        box.classList.remove("jump-flash");
+        void (box as HTMLElement).offsetWidth; // restart the animation when it is used twice in a row
+        box.classList.add("jump-flash");
+        window.setTimeout(() => box.classList.remove("jump-flash"), 2800);
+      } else if (tries++ < 14) window.setTimeout(find, 90);
+    };
+    window.setTimeout(find, 70);
+  };
 
   return (
     <>
@@ -437,13 +580,13 @@ export function DiscoveryStage({
           </div>
           {can && totalIn(section) > 0 && (
             <div className="lock-bar-actions">
-              <button type="button" className="btn btn-secondary" disabled={busy || openCount === totalIn(section)} onClick={() => setAll(false)}>
-                <Icon name="unlock" size={16} />
-                <span>Unlock all</span>
+              <button type="button" className="btn btn-secondary" disabled={busy || allBusy || openCount === totalIn(section)} aria-busy={allBusy && pendingNow?.lock === false} onClick={() => setAll(false)}>
+                {allBusy && pendingNow?.lock === false ? <span className="btn-spinner" aria-hidden="true" /> : <Icon name="unlock" size={16} />}
+                <span>{allBusy && pendingNow?.lock === false ? "Unlocking…" : "Unlock all"}</span>
               </button>
-              <button type="button" className="btn btn-secondary" disabled={busy || everythingLocked} onClick={() => setAll(true)}>
-                <Icon name="lock" size={16} />
-                <span>Lock all</span>
+              <button type="button" className="btn btn-secondary" disabled={busy || allBusy || everythingLocked} aria-busy={allBusy && pendingNow?.lock === true} onClick={() => setAll(true)}>
+                {allBusy && pendingNow?.lock === true ? <span className="btn-spinner" aria-hidden="true" /> : <Icon name="lock" size={16} />}
+                <span>{allBusy && pendingNow?.lock === true ? "Locking…" : "Lock all"}</span>
               </button>
             </div>
           )}
@@ -515,6 +658,7 @@ export function DiscoveryStage({
         {section === "gaps" && (
           <div className="rv">
             <Section
+              id="rv-questions"
               icon="message-square"
               title="Questions"
               count={out.questions.length}
@@ -551,7 +695,7 @@ export function DiscoveryStage({
                 {!out.questions.length && <p className="stage-helper">No open questions.</p>}
               </div>
             </Section>
-            <Section icon="target" title="Data we do not fully have" count={gaps.length} point="Kinds of data that are only partly there or not found. Metrics that need them stay off until they are resolved.">
+            <Section id="rv-coverage" icon="target" title="Data we do not fully have" count={gaps.length} point="Kinds of data that are only partly there or not found. Metrics that need them stay off until they are resolved.">
               {gaps.length ? (
                 <ul className="rv-covs">
                   {gaps.map((g) => (
@@ -563,6 +707,7 @@ export function DiscoveryStage({
               )}
             </Section>
             <Section
+              id="rv-issues"
               icon="danger-circle"
               title="Issues that change the numbers"
               count={issues.filter((q) => q.severity !== "low").length}
@@ -624,7 +769,19 @@ export function DiscoveryStage({
           onAsk={(text) => ask(text)}
           onRerun={rerun}
           onChange={change}
-          commands={["lock", "unlock", "remove"]}
+          commands={["lock", "unlock", "remove", "check", "diff", "note", "ask"]}
+          slash={SLASH}
+          onJump={jumpTo}
+          onAskClient={async (text) => {
+            const res = await askClient(workspaceId, "discovery", text.slice(0, 120), text);
+            router.refresh();
+            return res.ok ? null : res.error;
+          }}
+          onSaveNote={async (text) => {
+            const res = await saveNote(workspaceId, text, null, "chat");
+            router.refresh();
+            return res.ok ? null : res.error;
+          }}
           onCommand={command}
           context={context}
           onDropContext={(id) => setDropped((d) => [...d, id])}

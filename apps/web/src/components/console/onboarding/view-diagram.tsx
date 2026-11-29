@@ -3,7 +3,7 @@
 
 import { useMemo, useState } from "react";
 
-import { AddLink, CardBar, CardEditor, GroupBar, type CardCtx } from "@/components/console/onboarding/card-tools";
+import { AddLink, CardBar, CardEditor, GroupBar, RowAt, type CardCtx } from "@/components/console/onboarding/card-tools";
 import { COVERAGE, fmt, Fold, humanDates, Lines, makeNamer, Section, Status, Sub } from "@/components/console/onboarding/review-kit";
 import { Icon } from "@/components/ui/icon";
 import type { OnboardingGuide } from "@/lib/console-api";
@@ -28,6 +28,71 @@ const PAD = 44; // room on the left for a link between two tables of the same co
 const WIDTH = PAD + BOX_W + MID + BOX_W;
 
 const spread = (k: number, n: number) => (k - (n - 1) / 2) * 9;
+
+/** What the picture means: what a box is, what a line is, and what each style of line says. */
+function Legend() {
+  const swatch = (cls: string) => (
+    <svg className="vd-swatch" width="46" height="14" viewBox="0 0 46 14" aria-hidden>
+      <g className={cn("vd-wire", cls)}>
+        <path d="M2 7 H44" />
+      </g>
+    </svg>
+  );
+  return (
+    <details className="vd-legend" open>
+      <summary>
+        <Icon name="info-circle" size={15} /> How to read this picture
+      </summary>
+      <div className="vd-legend-grid">
+        <div>
+          <b>What is a link?</b>
+          <p>
+            A link says how two tables join: <i>this table finds its match in that one</i>, using the field(s) shown. It is how a sales row gets its product name, a stock row its location, or stock and sales are put
+            side by side. The customer declared each link in their own view; we do not guess them. Mapping follows exactly the links you see here.
+          </p>
+        </div>
+        <ul>
+          <li>
+            <span className="vd-key vd-key-box is-fact" aria-hidden="true" />
+            <span>
+              <b>Box on the left</b> A table that holds the rows (sales, stock, purchase orders). Its measures are counted underneath.
+            </span>
+          </li>
+          <li>
+            <span className="vd-key vd-key-box" aria-hidden="true" />
+            <span>
+              <b>Box on the right</b> A lookup the left tables find names, groups or dates in (product, location, calendar).
+            </span>
+          </li>
+          <li>
+            {swatch("")}
+            <span>
+              <b>Grey line</b> A link the customer declared in their view.
+            </span>
+          </li>
+          <li>
+            {swatch("is-team")}
+            <span>
+              <b>Blue dashed</b> Added or changed by our team.
+            </span>
+          </li>
+          <li>
+            {swatch("is-warn")}
+            <span>
+              <b>Orange dotted</b> Worth a look: the two fields are not the same kind of value.
+            </span>
+          </li>
+          <li>
+            {swatch("is-on")}
+            <span>
+              <b>Thick purple</b> The link you picked. Its details are below.
+            </span>
+          </li>
+        </ul>
+      </div>
+    </details>
+  );
+}
 
 export function ViewDiagram({ out, guide, cards }: { out: any; guide: OnboardingGuide | null; cards?: CardCtx }) {
   const views = useMemo(() => guide?.semantic_views ?? [], [guide]);
@@ -152,6 +217,8 @@ export function ViewDiagram({ out, guide, cards }: { out: any; guide: Onboarding
         </div>
       )}
 
+      <Legend />
+
       {sel && (
         <article className={cn("rv-item rv-join card-hover", cards?.unlocked.has(sel.id) && "is-open")} aria-label="The chosen link">
           <div className="rv-item-head">
@@ -179,7 +246,7 @@ export function ViewDiagram({ out, guide, cards }: { out: any; guide: Onboarding
           <Fold title={`Show the ${areaLinks.length} links as a list`}>
             <ul className="vd-list">
               {areaLinks.map((l) => (
-                <li key={l.id}>
+                <li key={l.id} className="vd-li">
                   <button type="button" className={cn("vd-row", l.id === sel?.id && "is-on")} onClick={() => setPicked(l.id)}>
                     <span className="vd-ends">
                       <b>{nameOf(l.from)}</b> <Icon name="arrow-right" size={13} /> <b>{nameOf(l.to)}</b>
@@ -189,6 +256,7 @@ export function ViewDiagram({ out, guide, cards }: { out: any; guide: Onboarding
                     {l.source === "team" && <Status tone="info">Our team</Status>}
                     {cards?.unlocked.has(l.id) && <Status tone="decide">Open for changes</Status>}
                   </button>
+                  {cards && <RowAt id={l.id} ctx={cards} label={`${nameOf(l.from)} to ${nameOf(l.to)}`} />}
                 </li>
               ))}
             </ul>
@@ -207,6 +275,7 @@ export function ViewDiagram({ out, guide, cards }: { out: any; guide: Onboarding
                   <b>{nameOf(t.table)}</b>
                   {t.comment && <small className="rv-muted"> {humanDates(t.comment)}</small>}
                 </span>
+                {cards && <RowAt id={`f:vtable:${t.table}`} ctx={cards} label={nameOf(t.table)} />}
               </li>
             ))}
           </ul>

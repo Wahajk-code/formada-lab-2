@@ -117,8 +117,10 @@
 .engineer-rerun { gap: 5px; min-height: 44px; padding: 0 8px; border-radius: 9px; background: transparent; color: var(--iris); font-size: 12px; }
 .engineer-rerun:hover:not(:disabled) { background: var(--soft-violet); }
 .engineer-rerun:disabled { color: var(--fd-secondary); }
-.engineer-chat-note { display: flex; align-items: center; justify-content: center; gap: 5px; margin: 7px 0 0; color: var(--fd-secondary); font-size: 11px; line-height: 1.35; }
-.engineer-chat-note svg { flex: 0 0 auto; }
+.engineer-chat-note { display: flex; align-items: flex-start; justify-content: flex-start; gap: 7px; margin: 7px 0 0; color: var(--fd-secondary); font-size: 11px; line-height: 1.45; text-align: left; }
+.engineer-chat-note svg { flex: 0 0 auto; margin-top: 1px; }
+.engineer-chat-note > span { flex: 1 1 auto; min-width: 0; }
+.engineer-chat-note .engineer-clear { flex: 0 0 auto; margin-left: 8px; }
 
 .engineer-chat-dialog {
   position: fixed;

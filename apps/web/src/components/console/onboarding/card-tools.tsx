@@ -25,6 +25,12 @@ export type CardCtx = {
   groups: Record<string, Group>;
   mentioned: Set<string>;
   busy: boolean;
+  /** The card or block whose lock is being changed right now, so its button shows it is working. */
+  pending?: { id: string; lock: boolean } | null;
+  /** What the team decided about each data issue, by card id (open when absent). */
+  issueStatus?: Record<string, { status: string; note?: string; by?: string }>;
+  /** Record a decision on an issue. Returns an error message, or null when saved. */
+  onIssueStatus?: (id: string, status: string, note: string) => Promise<string | null>;
   editing: string | null;
   setEditing: (id: string | null) => void;
   /** The tables of the scan, for choosing the far end of a relationship. */
@@ -45,14 +51,48 @@ export type CardCtx = {
 
 const show = (v: unknown) => (Array.isArray(v) ? v.join(", ") : String(v ?? ""));
 
+/** A button that says it is working: the spinner replaces the icon and the label changes. */
+function Working({ icon, text, doing }: { icon: "lock" | "unlock"; text: string; doing: boolean }) {
+  return doing ? (
+    <>
+      <span className="btn-spinner" aria-hidden="true" /> {text}
+    </>
+  ) : (
+    <>
+      <Icon name={icon} size={14} /> {text}
+    </>
+  );
+}
+
+/** The @ button for one line of a list: puts that line in the chat as context. Every line that
+ * can be asked about carries one, not only the cards. */
+export function RowAt({ id, ctx, label }: { id: string; ctx: CardCtx; label?: string }) {
+  const asked = ctx.mentioned.has(id);
+  return (
+    <button
+      type="button"
+      className={cn("row-at", asked && "on")}
+      disabled={asked}
+      onClick={() => ctx.onMention(id)}
+      aria-label={asked ? "In the chat" : `Add ${label ?? "this line"} to the chat`}
+      title={asked ? "In the chat" : "Add to chat as context"}
+    >
+      @
+    </button>
+  );
+}
+
 /** The card's tools. Locked is the default and shows nothing; a card that is open for changes
  * carries an amber chip. The tools fade in when the row or card is hovered (or focused), floating
  * outside the content. The parent needs `card-hover`. */
 export function CardBar({ id, ctx, join = false }: { id: string; ctx: CardCtx; join?: boolean }) {
   const open = ctx.unlocked.has(id);
   const asked = ctx.mentioned.has(id);
+  const working = ctx.pending?.id === id;
+  const waiting = Boolean(ctx.pending);
   return (
     <>
+      <span className="card-anchor" data-card-id={id} aria-hidden="true" />
       {open && (
         <span className="card-open-chip" title="Open for changes. Everything else stays locked.">
           <Icon name="unlock" size={12} /> Open for changes
@@ -60,17 +100,17 @@ export function CardBar({ id, ctx, join = false }: { id: string; ctx: CardCtx; j
       )}
       <div className={cn("card-bar card-float", ctx.editing === id && "is-pinned")} role="toolbar" aria-label="Card tools">
         {ctx.can && !open && (
-          <button type="button" className="card-unlock" disabled={ctx.busy} onClick={() => ctx.onLock(id, false)}>
-            <Icon name="unlock" size={14} /> Unlock
+          <button type="button" className={cn("card-unlock", working && "is-working")} disabled={ctx.busy || waiting} aria-busy={working} onClick={() => ctx.onLock(id, false)}>
+            <Working icon="unlock" text={working ? "Unlocking…" : "Unlock"} doing={working} />
           </button>
         )}
         {ctx.can && open && (
           <>
-            <button type="button" disabled={ctx.busy} onClick={() => ctx.setEditing(ctx.editing === id ? null : id)}>
+            <button type="button" disabled={ctx.busy || waiting} onClick={() => ctx.setEditing(ctx.editing === id ? null : id)}>
               <Icon name="edit" size={14} /> Edit
             </button>
-            <button type="button" className="card-lock-toggle" disabled={ctx.busy} onClick={() => ctx.onLock(id, true)}>
-              <Icon name="lock" size={14} /> Lock
+            <button type="button" className={cn("card-lock-toggle", working && "is-working")} disabled={ctx.busy || waiting} aria-busy={working} onClick={() => ctx.onLock(id, true)}>
+              <Working icon="lock" text={working ? "Locking…" : "Lock"} doing={working} />
             </button>
             {join && (
               <button type="button" className="card-remove" disabled={ctx.busy} onClick={() => void ctx.onRemove(id)} title="Remove this relationship">
@@ -107,8 +147,11 @@ export function GroupBar({ gid, ctx }: { gid: string; ctx: CardCtx }) {
   const total = group.members.length;
   const open = group.members.filter((m) => ctx.unlocked.has(m)).length;
   const asked = ctx.mentioned.has(gid);
+  const working = ctx.pending?.id === gid;
+  const waiting = Boolean(ctx.pending);
   return (
     <>
+      <span className="card-anchor" data-card-id={gid} aria-hidden="true" />
       {open > 0 && (
         <span className="card-open-chip" title="Cards in this block that are open for changes">
           <Icon name="unlock" size={12} /> {open === total ? `All ${total} open` : `${open} of ${total} open`}
@@ -117,11 +160,11 @@ export function GroupBar({ gid, ctx }: { gid: string; ctx: CardCtx }) {
       <div className="card-bar card-float group-float" role="toolbar" aria-label={`${group.label}: block tools`}>
         {ctx.can && (
           <>
-            <button type="button" className="card-unlock" disabled={ctx.busy || open === total} onClick={() => ctx.onLock(gid, false)}>
-              <Icon name="unlock" size={14} /> Unlock all {total}
+            <button type="button" className={cn("card-unlock", working && ctx.pending?.lock === false && "is-working")} disabled={ctx.busy || waiting || open === total} aria-busy={working && ctx.pending?.lock === false} onClick={() => ctx.onLock(gid, false)}>
+              <Working icon="unlock" text={working && ctx.pending?.lock === false ? "Unlocking…" : `Unlock all ${total}`} doing={working && ctx.pending?.lock === false} />
             </button>
-            <button type="button" className="card-lock-toggle" disabled={ctx.busy || open === 0} onClick={() => ctx.onLock(gid, true)}>
-              <Icon name="lock" size={14} /> Lock all
+            <button type="button" className={cn("card-lock-toggle", working && ctx.pending?.lock === true && "is-working")} disabled={ctx.busy || waiting || open === 0} aria-busy={working && ctx.pending?.lock === true} onClick={() => ctx.onLock(gid, true)}>
+              <Working icon="lock" text={working && ctx.pending?.lock === true ? "Locking…" : "Lock all"} doing={working && ctx.pending?.lock === true} />
             </button>
           </>
         )}
@@ -368,6 +411,9 @@ export function ChangeReview({
   const [off, setOff] = useState<Set<string>>(new Set());
   const [confirm, setConfirm] = useState(false);
   const picked = suggestion.changes.filter((c) => !off.has(key(c)));
+  // Cards that are locked now and would be opened by applying: only those the picked changes touch.
+  const opens = (suggestion.will_unlock ?? []).filter((u) => picked.some((c) => c.card_id === u.card_id));
+  const [okOpen, setOkOpen] = useState(false);
   const needsConfirm = suggestion.large || picked.length > 6;
   return (
     <div className="change-review" role="group" aria-label="Suggested changes">
@@ -406,6 +452,21 @@ export function ChangeReview({
       {suggestion.refused.length > 0 && (
         <p className="stage-helper">Left out: {suggestion.refused.map((r) => `${r.card_id.split(":").slice(1).join(":")} (${r.reason})`).join("; ")}.</p>
       )}
+      {opens.length > 0 && (
+        <div className="change-unlock" role="alert">
+          <p>
+            <Icon name="unlock" size={14} />{" "}
+            <b>
+              {opens.length === 1 ? "1 card is locked" : `${opens.length} cards are locked`}
+            </b>{" "}
+            and will be opened to make this change: {opens.map((u) => u.label).join(", ")}. They stay open afterwards; lock them again when you are happy.
+          </p>
+          <label className="change-confirm">
+            <input type="checkbox" checked={okOpen} onChange={(e) => setOkOpen(e.target.checked)} />
+            <span>I know. Open them for this change.</span>
+          </label>
+        </div>
+      )}
       {needsConfirm && picked.length > 0 && (
         <label className="change-confirm">
           <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
@@ -413,8 +474,9 @@ export function ChangeReview({
         </label>
       )}
       <div className="stage-form-footer">
-        <button type="button" className="btn btn-primary" disabled={applying || !picked.length || (needsConfirm && !confirm)} onClick={() => onApply(picked, needsConfirm && confirm)}>
-          <Icon name="check" size={15} /> <span>{applying ? "Applying…" : `Apply ${picked.length} ${picked.length === 1 ? "change" : "changes"}`}</span>
+        <button type="button" className="btn btn-primary" disabled={applying || !picked.length || (needsConfirm && !confirm) || (opens.length > 0 && !okOpen)} onClick={() => onApply(picked, needsConfirm && confirm)}>
+          {applying ? <span className="btn-spinner" aria-hidden="true" /> : <Icon name="check" size={15} />}{" "}
+          <span>{applying ? "Applying…" : opens.length ? `Open ${opens.length} and apply ${picked.length}` : `Apply ${picked.length} ${picked.length === 1 ? "change" : "changes"}`}</span>
         </button>
         <button type="button" className="btn btn-secondary" disabled={applying} onClick={onDiscard}>
           Discard

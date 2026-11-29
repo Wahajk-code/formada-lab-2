@@ -178,6 +178,22 @@ export type Accuracy = {
   tests: { backtest: ValidationRow[]; stability: ValidationRow[]; regression: ValidationRow[] };
 };
 
+export type IssueStatus = "open" | "answered" | "accepted_risk" | "fixed";
+export type ThreadStepName = "discovery" | "mapping" | "org" | "metrics" | "rules";
+/** A decision the team saved once; every later run of its step follows it. */
+export type SavedNote = { id: string; step: ThreadStepName | null; text: string; source: "manual" | "chat"; by: string; at: string | null };
+export type DiscoveryChanges = { has_previous: boolean; changed?: boolean; total?: number; groups?: Record<string, string[]>; since?: string; text: string };
+export type ProbeResult = {
+  kind: string;
+  title: string;
+  scope: string;
+  headline: string;
+  rows: { value: string; weight: number; share_pct: number | null }[];
+  text: string;
+  by: string;
+  at: string;
+};
+
 export type FeedbackInsights = {
   since_days: number;
   hints: { kind: "metric" | "agent"; target: string; text: string }[];
@@ -553,6 +569,8 @@ export type OnboardingState = {
   };
   /** Which standard shape each metric template reads, to put a role's own measures first. */
   template_shapes?: Record<string, string>;
+  /** Decisions saved once; every later run of their step follows them. */
+  notes?: SavedNote[];
   /** Local only: the console offers a one-click mock warehouse connection. */
   mock_connection: boolean;
   /** Lab only: the saved warehouse snapshots discovery can replay. */
@@ -1039,10 +1057,25 @@ export const consoleApi = {
     send<{ status: string; step_id: string; card_id: string }>("POST", `/workspaces/${id}/onboarding/discovery/${stepId}/cards/add-join`, { table, column, references_table: referencesTable, references_column: referencesColumn }),
   addLink: (id: string, stepId: string, body: { from_table: string; keys: string; to_table: string; ref_keys: string; note: string }) =>
     send<{ status: string; step_id: string; card_id: string }>("POST", `/workspaces/${id}/onboarding/discovery/${stepId}/cards/add-link`, body),
-  suggestCards: (id: string, stepId: string, cardIds: string[], instruction: string) =>
-    send<CardSuggestion>("POST", `/workspaces/${id}/onboarding/discovery/${stepId}/cards/suggest`, { card_ids: cardIds, instruction }),
-  applyCards: (id: string, stepId: string, changes: { card_id: string; field: string; value: unknown }[], note: string, confirmLarge: boolean) =>
-    send<{ status: string; step_id: string }>("POST", `/workspaces/${id}/onboarding/discovery/${stepId}/cards/apply`, { changes, note, confirm_large: confirmLarge }),
+  suggestCards: (id: string, stepId: string, cardIds: string[], instruction: string, unlock = false) =>
+    send<CardSuggestion>("POST", `/workspaces/${id}/onboarding/discovery/${stepId}/cards/suggest`, { card_ids: cardIds, instruction, unlock }),
+  applyCards: (id: string, stepId: string, changes: { card_id: string; field: string; value: unknown }[], note: string, confirmLarge: boolean, unlock: string[] = []) =>
+    send<{ status: string; step_id: string }>("POST", `/workspaces/${id}/onboarding/discovery/${stepId}/cards/apply`, { changes, note, confirm_large: confirmLarge, unlock }),
+  chat: (id: string) => request<{ turns: Record<string, unknown>[] }>(`/workspaces/${id}/onboarding/chat`),
+  appendChat: (id: string, turns: Record<string, unknown>[]) =>
+    send<{ saved: number }>("POST", `/workspaces/${id}/onboarding/chat`, { turns }),
+  keepChat: (id: string, keep: number) => send<{ archived: number }>("POST", `/workspaces/${id}/onboarding/chat/keep`, { keep }),
+  clearChat: (id: string) => send<{ archived: number }>("DELETE", `/workspaces/${id}/onboarding/chat`),
+  notes: (id: string) => request<{ notes: SavedNote[] }>(`/workspaces/${id}/onboarding/notes`),
+  addNote: (id: string, text: string, step: ThreadStepName | null, source: "manual" | "chat") =>
+    send<{ notes: SavedNote[] }>("POST", `/workspaces/${id}/onboarding/notes`, { text, step, source }),
+  removeNote: (id: string, noteId: string) =>
+    send<{ notes: SavedNote[] }>("DELETE", `/workspaces/${id}/onboarding/notes/${noteId}`),
+  discoveryChanges: (id: string) => request<DiscoveryChanges>(`/workspaces/${id}/onboarding/discovery/changes`),
+  discoveryProbe: (id: string, stepId: string, kind: string, args: Record<string, string>) =>
+    send<ProbeResult>("POST", `/workspaces/${id}/onboarding/discovery/${stepId}/probe`, { kind, args }),
+  issueStatus: (id: string, stepId: string, issueId: string, status: IssueStatus, note: string) =>
+    send<{ status: string; step_id: string }>("POST", `/workspaces/${id}/onboarding/discovery/${stepId}/issues/status`, { issue_id: issueId, status, note }),
   aiLab: (workspaceId?: string) => request<LabOverview>(`/ai-lab${workspaceId ? `?workspace_id=${workspaceId}` : ""}`),
   aiLabRuns: (id: string, step: string) => request<LabRuns>(`/workspaces/${id}/ai-lab/${step}`),
   aiLabTest: (id: string, step: string, body: LabTestBody) =>

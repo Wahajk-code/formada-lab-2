@@ -44,6 +44,7 @@ import { RulesPresets } from "@/components/console/onboarding/rules-presets";
 import { ConnectReach } from "@/components/console/onboarding/connect-reach";
 import { ContextBenchmark, type Benchmark } from "@/components/console/onboarding/context-benchmark";
 import { RoleCoverage } from "@/components/console/onboarding/role-coverage";
+import { SavedNotes } from "@/components/console/onboarding/saved-notes";
 import { StepChat } from "@/components/console/onboarding/step-chat";
 import {
   blockingChecks,
@@ -622,6 +623,7 @@ function AgentActions({
           <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={2000} disabled={!can || running} placeholder={copy.example} />
           <small className="rv-muted">The AI already follows its built-in instructions. Add notes only for what is special about this client. Leave it empty otherwise.</small>
         </label>
+        <SavedNotes workspaceId={id} step={name} notes={state.notes ?? []} can={can} />
         {body}
       </div>
     </section>

@@ -24,7 +24,9 @@ from app.models.catalog import (
 )
 from app.models.onboarding import (
     Notification,
+    OnboardingChatTurn,
     OnboardingMessage,
+    OnboardingNote,
     OnboardingSignoff,
     OnboardingStep,
     OnboardingThread,
@@ -87,7 +89,9 @@ __all__ = [
     "Metric",
     "MetricSnapshot",
     "Notification",
+    "OnboardingChatTurn",
     "OnboardingMessage",
+    "OnboardingNote",
     "OnboardingSignoff",
     "OnboardingStep",
     "OnboardingThread",

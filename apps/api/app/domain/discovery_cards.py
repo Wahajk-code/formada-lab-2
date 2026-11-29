@@ -248,7 +248,12 @@ def issue_tables(out: dict[str, Any], issue: dict[str, Any]) -> list[str]:
 
 
 def _issue_areas(out: dict[str, Any], issue: dict[str, Any]) -> list[str]:
-    """The areas an issue touches, from the tables it is about."""
+    """The areas an issue touches. The table names in its columns decide first: an issue about a
+    table of the customer's views is not one of the guide's own tables, and would otherwise be filed
+    under the one table that is (a sales issue shown under Inventory). Mirrored on the web side."""
+    named = [str(c).rsplit(".", 1)[0] for c in issue.get("columns") or [] if "." in str(c)]
+    if named:
+        return list(dict.fromkeys(area_of(t) for t in named))
     return list(dict.fromkeys(area_of(t) for t in issue_tables(out, issue)))
 
 
@@ -892,6 +897,8 @@ def fact(profile: dict[str, Any], fid: str) -> dict[str, Any] | None:
     f:rows:<COLUMN>  how the rows split by a category column (for example AUDIT_SOURCE)
     f:links:<area>   the links the customer's views declare from that area's tables
     f:overlap        whether item codes match between areas
+    f:vfield:<T>.<F> one measure or field of a table in the customer's views
+    f:column:<T>.<C> one column of a table read directly: type, fill and distinct count
     """
     kind, _, name = str(fid)[len(FACT_PREFIX) :].partition(":")
     if kind == "table":
@@ -905,6 +912,31 @@ def fact(profile: dict[str, Any], fid: str) -> dict[str, Any] | None:
             for t in v.get("tables", []):
                 if str(t.get("table", "")).upper() == name.upper():
                     return {"fact": fid, "view": v.get("view"), **t}
+        return None
+    if kind == "vfield":
+        table, _, field = name.rpartition(".")
+        for v in profile.get("semantic_views", []):
+            for t in v.get("tables", []):
+                if str(t.get("table", "")).upper() != table.upper():
+                    continue
+                for group, word in (("metrics", "measure"), ("dimensions", "field")):
+                    for f in t.get(group, []):
+                        if str(f.get("name", "")).upper() == field.upper():
+                            return {"fact": fid, "view": v.get("view"), "table": t.get("table"),
+                                    word: f, "measured": t.get("measured")}  # fmt: skip
+        return None
+    if kind == "column":
+        table, _, column = name.rpartition(".")
+        for t in profile.get("tables", []):
+            if _short(t.get("table", "")).upper() == _short(table).upper():
+                for c in t.get("columns", []):
+                    if str(c.get("column", "")).upper() == column.upper():
+                        return {
+                            "fact": fid,
+                            "table": t.get("table"),
+                            "rows": t.get("rows"),
+                            "column": c,
+                        }
         return None
     if kind == "history":
         tp = profile.get("time_profile")

@@ -111,6 +111,23 @@ TEAM_NOTES_RULE = (
 )
 
 
+# What the app itself writes about an edit ("unlocked: j:...", "3 card changes by AI: ...").
+# Older proposals kept such lines in `notes`, the same field as the team's instructions.
+SYSTEM_NOTE = re.compile(
+    r"(revised by AI|edited by hand|edited by our team|edited from proposal|changes? by AI"
+    r"|(^|\s)(un)?locked(:|$)|(^|\s)confirmed$|(link|relationship) (added|removed):"
+    r"|^all \S+ cards (un)?locked$)",
+    re.IGNORECASE,
+)
+
+
+def own_notes(note: str | None) -> str:
+    """The team's own instructions in a step's notes: empty when the note is only the app's log of
+    an edit. The log lives in the step's checks (`edit_log`), never in the instructions."""
+    text = (note or "").strip()
+    return "" if not text or SYSTEM_NOTE.search(text) else text
+
+
 def team_notes_rule(payload: dict[str, Any]) -> dict[str, str]:
     """{"team_notes_rule": ...} when the payload carries notes (text or a list), else nothing."""
     notes = payload.get("team_notes")

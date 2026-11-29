@@ -15,6 +15,7 @@ import re
 from datetime import date
 from typing import Any
 
+from app.domain import issue_status
 from app.domain.config import PRESETS, RulesConfig
 
 # ---------------------------------------------------------------------------------------------
@@ -232,6 +233,10 @@ NO_CHECKLIST = {"discovery", "mapping"}
 
 def blocking(step: str, checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The failed checks that need a reason to approve past."""
+    if (
+        step == "discovery"
+    ):  # no checklist is shown, but a High issue nobody decided on still blocks
+        return [c for c in checks if c["key"] == "high_decided" and not c["ok"]]
     if step in NO_CHECKLIST:
         return []
     return [c for c in checks if not c["ok"] and (step, c["key"]) not in SOFT]
@@ -262,6 +267,7 @@ def checks_discovery(out: dict[str, Any], threads: list[dict[str, Any]]) -> list
     main = [t for t in out.get("tables", []) if t.get("kind") == "fact"]
     high = [q for q in issues if q.get("severity") == "high"]
     unhandled = [q for q in high if not (q.get("suggested_handling") or "").strip()]
+    undecided = issue_status.undecided_high(out)
     client_qs = [q for q in out.get("questions", []) if q.get("to") == "client"]
     asked = [t for t in threads if t.get("step") == "discovery" and t.get("raised_by") == "team"]
     return [
@@ -277,6 +283,11 @@ def checks_discovery(out: dict[str, Any], threads: list[dict[str, Any]]) -> list
            else f"{len(unhandled)} high issue(s) without a handling: "
            + "; ".join(q["title"] for q in unhandled[:3]),
            "Add a note on how to handle them and run the analysis again."),
+        _c("high_decided", not undecided, "Every High issue has a decision",
+           f"{len(high)} high issue(s), all decided." if not undecided
+           else f"{len(undecided)} high issue(s) still open: "
+           + "; ".join(q["title"] for q in undecided[:3]),
+           "Mark each one answered, fixed or risk accepted (with a reason) on its card."),
         _c("questions", not client_qs or bool(asked), "Questions for the client sent",
            f"{len(client_qs)} suggested, {len(asked)} sent." if client_qs else "None needed.",
            "Send the important ones from the Questions panel (one at a time works best)."),

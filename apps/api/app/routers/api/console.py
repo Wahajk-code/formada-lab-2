@@ -23,8 +23,11 @@ from app.services import (
     flow_monitor,
     llm_settings,
     onboarding,
+    onboarding_chat,
     onboarding_collab,
     onboarding_items,
+    onboarding_notes,
+    onboarding_probes,
     onboarding_review,
     scheduler,
     trial_cards,
@@ -680,6 +683,8 @@ class CardLockIn(BaseModel):
 class CardSuggestIn(BaseModel):
     card_ids: list[str] = Field(min_length=1, max_length=8)
     instruction: str = Field(max_length=2000)
+    # An explicit /change: the locked cards it names may change too, once the team confirms.
+    unlock: bool = False
 
 
 class JoinRemoveIn(BaseModel):
@@ -732,6 +737,7 @@ class CardApplyIn(BaseModel):
     changes: list[dict[str, Any]] = Field(max_length=40)
     note: str = Field(default="", max_length=2000)
     confirm_large: bool = False
+    unlock: list[str] = Field(default_factory=list, max_length=40)
 
 
 @router.post("/workspaces/{tenant_id}/onboarding/discovery/{step_id}/cards/edit")
@@ -800,7 +806,7 @@ async def onboarding_suggest_cards(
 ) -> dict[str, Any]:
     """Ask the AI how to change the cards the team named. Saves nothing."""
     return await onboarding_items.suggest_card_changes(
-        tenant_id, step_id, body.card_ids, body.instruction
+        tenant_id, step_id, body.card_ids, body.instruction, body.unlock
     )
 
 
@@ -810,7 +816,105 @@ async def onboarding_apply_cards(
 ) -> dict[str, Any]:
     """Apply the card changes the team approved; every rule is checked again."""
     return await onboarding_items.apply_card_changes(
-        staff.actor, tenant_id, step_id, body.changes, body.note, body.confirm_large
+        staff.actor, tenant_id, step_id, body.changes, body.note, body.confirm_large, body.unlock
+    )
+
+
+class ChatTurnsIn(BaseModel):
+    turns: list[dict[str, Any]] = Field(max_length=30)
+
+
+class ChatKeepIn(BaseModel):
+    keep: int = Field(ge=0, le=100000)
+
+
+class NoteIn(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+    step: Literal["discovery", "mapping", "org", "metrics", "rules"] | None = None
+    source: Literal["manual", "chat"] = "manual"
+
+
+class ProbeIn(BaseModel):
+    kind: str = Field(max_length=40)
+    args: dict[str, str] = Field(default_factory=dict)
+
+
+class IssueStatusIn(BaseModel):
+    issue_id: str = Field(max_length=400)
+    status: Literal["open", "answered", "accepted_risk", "fixed"]
+    note: str = Field(default="", max_length=500)
+
+
+@router.get("/workspaces/{tenant_id}/onboarding/chat")
+async def onboarding_chat_list(tenant_id: uuid.UUID, staff: CurrentStaff) -> dict[str, Any]:
+    """The team's conversation with the assistant, as recorded."""
+    return await onboarding_chat.list_turns(tenant_id)
+
+
+@router.post("/workspaces/{tenant_id}/onboarding/chat")
+async def onboarding_chat_append(
+    tenant_id: uuid.UUID, body: ChatTurnsIn, staff: CurrentStaff
+) -> dict[str, Any]:
+    return await onboarding_chat.append(staff.actor, tenant_id, body.turns)
+
+
+@router.post("/workspaces/{tenant_id}/onboarding/chat/keep")
+async def onboarding_chat_keep(
+    tenant_id: uuid.UUID, body: ChatKeepIn, staff: CurrentStaff
+) -> dict[str, Any]:
+    """Hide everything after the first `keep` messages (the person edited an earlier one)."""
+    return await onboarding_chat.keep_first(staff.actor, tenant_id, body.keep)
+
+
+@router.delete("/workspaces/{tenant_id}/onboarding/chat")
+async def onboarding_chat_clear(tenant_id: uuid.UUID, staff: CurrentStaff) -> dict[str, Any]:
+    """Hide the whole conversation. It stays on record."""
+    return await onboarding_chat.archive_all(staff.actor, tenant_id)
+
+
+@router.get("/workspaces/{tenant_id}/onboarding/notes")
+async def onboarding_notes_list(tenant_id: uuid.UUID, staff: CurrentStaff) -> dict[str, Any]:
+    """The decisions saved for every later run (and later steps)."""
+    return await onboarding_notes.list_notes(tenant_id)
+
+
+@router.post("/workspaces/{tenant_id}/onboarding/notes")
+async def onboarding_notes_add(
+    tenant_id: uuid.UUID, body: NoteIn, staff: ConfigWriter
+) -> dict[str, Any]:
+    return await onboarding_notes.add_note(
+        staff.actor, tenant_id, body.text, body.step, body.source
+    )
+
+
+@router.delete("/workspaces/{tenant_id}/onboarding/notes/{note_id}")
+async def onboarding_notes_remove(
+    tenant_id: uuid.UUID, note_id: uuid.UUID, staff: ConfigWriter
+) -> dict[str, Any]:
+    return await onboarding_notes.remove_note(staff.actor, tenant_id, note_id)
+
+
+@router.get("/workspaces/{tenant_id}/onboarding/discovery/changes")
+async def onboarding_discovery_changes(tenant_id: uuid.UUID, staff: CurrentStaff) -> dict[str, Any]:
+    """What differs between the newest scan and the one before it."""
+    return await onboarding_items.changes_since_last(tenant_id)
+
+
+@router.post("/workspaces/{tenant_id}/onboarding/discovery/{step_id}/probe")
+async def onboarding_probe(
+    tenant_id: uuid.UUID, step_id: uuid.UUID, body: ProbeIn, staff: ConfigWriter
+) -> dict[str, Any]:
+    """Run one of the fixed read-only warehouse checks (unmatched items, top values)."""
+    return await onboarding_probes.run(staff.actor, tenant_id, step_id, body.kind, body.args)
+
+
+@router.post("/workspaces/{tenant_id}/onboarding/discovery/{step_id}/issues/status")
+async def onboarding_issue_status(
+    tenant_id: uuid.UUID, step_id: uuid.UUID, body: IssueStatusIn, staff: ConfigWriter
+) -> dict[str, Any]:
+    """Record what the team decided about one data issue (open, answered, risk accepted, fixed)."""
+    return await onboarding_items.set_issue_status(
+        staff.actor, tenant_id, step_id, body.issue_id, body.status, body.note
     )
 
 

@@ -52,12 +52,25 @@ DATA_NOTES_RULE = (
 )
 
 
+# Added when a signal carries data_caveats: limits of the customer's data our team found while
+# onboarding them. The numbers on the card still come only from the signal.
+CAVEATS_RULE = (
+    "# Signals with data_caveats\n"
+    "A signal's data_caveats are limits of this customer's data that our team found and decided "
+    "about when they were set up. Use one only when it changes how far the reader should trust "
+    "THIS card's number, or what they should do first: say it in one short plain clause, where it "
+    "matters. Say nothing about a caveat that has no bearing on this card. A caveat is never a new "
+    "number to quote: every number on the card still comes from the signal."
+)
+
+
 def build_prompt(
     system: str,
     playbook: str,
     profile: RoleProfile,
     rules: list[ActiveRule],
     signals: list[PromptSignal],
+    team_context: list[str] | None = None,
 ) -> Prompt:
     role_section = (
         f"# Role profile\n"
@@ -78,8 +91,12 @@ def build_prompt(
         f"# Department playbook\n{playbook.strip()}",
         role_section,
         rules_section,
-        signals_section,
     ]
+    if team_context:  # decisions our team saved while onboarding this customer
+        parts.append("# What our team knows about this customer's data\n" + _bullets(team_context))
+    parts.append(signals_section)
+    if any(s.evidence.get("data_caveats") for s in signals):
+        parts.append(CAVEATS_RULE)
     if any(s.evidence.get("data_notes") for s in signals):
         parts.append(DATA_NOTES_RULE)
     return Prompt(system=system.strip(), user="\n\n".join(parts))

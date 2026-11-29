@@ -24,7 +24,14 @@ from app.core.secrets import get_vault
 from app.core.settings import get_settings
 from app.domain import discovery_benchmark as benchmark
 from app.domain import discovery_cards as dc
-from app.domain import mapping_benchmark, org_import, plan_benchmark, rules_benchmark, semantic
+from app.domain import (
+    mapping_benchmark,
+    onboarding_context,
+    org_import,
+    plan_benchmark,
+    rules_benchmark,
+    semantic,
+)
 from app.domain import onboarding as ob
 from app.domain import onboarding_flow as flow
 from app.domain import runs as run_rules
@@ -61,7 +68,7 @@ from app.repositories import org as org_repo
 from app.repositories import pipeline as repo
 from app.schemas.onboarding import DiscoveryOut, MappingOut, MetricsOut, OrgOut, RulesOut
 from app.services import auth as auth_service
-from app.services import console, onboarding_collab, onboarding_review
+from app.services import console, onboarding_collab, onboarding_notes, onboarding_review
 from app.services.agents import _choice
 from app.services.metric_shapes import template_shapes
 
@@ -589,6 +596,7 @@ async def state(tenant_id: uuid.UUID) -> dict[str, Any]:
         else None,
         "done": done,
         "steps": latest,
+        "notes": (await onboarding_notes.list_notes(tenant_id))["notes"],
         "history": history,
         "mappings": [
             {"archetype": m.archetype_key, "source": m.source, "fields": len(m.columns)}
@@ -827,6 +835,11 @@ async def _ask(
             "answer. Design the rest around them."
         )
         payload = {**payload, "fixed_by_team": fixed, "fixed_note": note}
+    saved = await onboarding_notes.active_for(tenant_id, step)
+    if saved:  # decisions the team saved once: every run of this step follows them
+        given = payload.get("team_notes")
+        own = [given] if isinstance(given, str) and given.strip() else list(given or [])
+        payload = {**payload, "team_notes": [*own, *[f"Saved decision: {t}" for t in saved]]}
     payload = {**payload, **ob.team_notes_rule(payload)}
     async with tenant_tx("service", tenant_id) as s:
         found = await agent_repo.active(s, AGENTS[step])
@@ -1335,7 +1348,10 @@ async def start_mapping(
             "archetypes": archetypes,
             "profile": profile,
             "data_guide": discovery.output,
-            "team_notes": [n for n in (discovery.notes, notes) if n],
+            "context_from_discovery": onboarding_context.for_mapping(
+                discovery.output or {}, (discovery.checks or {}).get("probes")
+            ),
+            "team_notes": [n for n in (ob.own_notes(discovery.notes), notes) if n],
         }
         fake = MappingOut(archetypes=[])
         say = _stager(tenant_id, step_id, MAPPING_STAGES)
@@ -1590,7 +1606,7 @@ async def recheck_mapping(
     async with tenant_tx("service", tenant_id) as s:
         row = OnboardingStep(
             tenant_id=tenant_id, step="mapping", status="running", created_by=actor,
-            notes=f"edited from proposal {step_id}", input=base.input,
+            notes=ob.own_notes(base.notes), input=base.input,
             agent_key=base.agent_key, agent_version=base.agent_version,
             provider=base.provider, model=base.model,
         )  # fmt: skip
@@ -2241,12 +2257,18 @@ async def agent_models() -> dict[str, str | None]:
 
 async def _edited_copy(
     actor: str, tenant_id: uuid.UUID, base: OnboardingStep, output: dict[str, Any],
-    checks: dict[str, Any],
+    checks: dict[str, Any], what: str = "",
 ) -> dict[str, Any]:  # fmt: skip
+    """A new version of a proposal after a hand edit or a change. The team's own instructions
+    carry over unchanged; what was done goes to `checks.edit_log` (who, when, what)."""
+    log = list((base.checks or {}).get("edit_log") or [])
+    if what:
+        log.append({"at": datetime.now(UTC).isoformat(), "by": actor, "what": what[:300]})
+    checks = {**checks, "edit_log": log[-100:]}
     async with tenant_tx("service", tenant_id) as s:
         row = OnboardingStep(
             tenant_id=tenant_id, step=base.step, status="running", created_by=actor,
-            notes=f"edited by our team from proposal {base.id}", input=base.input,
+            notes=ob.own_notes(base.notes), input=base.input,
             agent_key=base.agent_key, agent_version=base.agent_version,
             provider=base.provider, model=base.model,
         )  # fmt: skip

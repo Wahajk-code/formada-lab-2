@@ -851,6 +851,9 @@ async def go_live(actor: str, tenant_id: uuid.UUID, invite: bool) -> dict[str, A
         )
         draft = await s.scalar(select(OrgDraft))
         tenant.lifecycle, tenant.live_at = "live", datetime.now(UTC)
+    from app.services import onboarding_chat
+
+    await onboarding_chat.archive_all(actor, tenant_id)  # hidden from the page, kept on record
     invited, skipped = [], []
     if invite and owner and draft and org_step and org_step.applied:
         principal = Principal(tenant_id=tenant_id, person_id=owner.id, email=owner.email,

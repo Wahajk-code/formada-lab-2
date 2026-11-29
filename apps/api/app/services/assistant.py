@@ -37,6 +37,7 @@ from app.models import (
 from app.repositories import agents as agent_repo
 from app.repositories import org as org_repo
 from app.services import onboarding_collab as collab
+from app.services import onboarding_notes
 from app.services.agents import _choice
 
 log = get_logger(__name__)
@@ -333,6 +334,7 @@ async def _team_context(tenant_id: uuid.UUID) -> dict[str, Any]:
         ).all()
     disc_in = (disc.input or {}) if disc else {}
     profile = disc_in.get("profile") or {}
+    saved_notes = [n["text"] for n in (await onboarding_notes.list_notes(tenant_id))["notes"]]
     ctx: dict[str, Any] = {
         "workspace": tenant.name if tenant else "",
         "currency": tenant.currency if tenant else "",
@@ -364,6 +366,12 @@ async def _team_context(tenant_id: uuid.UUID) -> dict[str, Any]:
             "links_the_team_removed_or_replaced": d.get("removed_links", []),
         }  # fmt: skip
         ctx["data_guide"].update(_connections(profile))
+        ctx["data_guide"]["decision_on_each_issue"] = d.get("issue_status") or {}
+        ran = (steps.get("discovery", {}).get("checks") or {}).get("probes")
+        if ran:
+            ctx["data_guide"]["checks_the_team_ran_on_the_warehouse"] = ran
+    if saved_notes:
+        ctx["team_decisions_saved_for_every_run"] = saved_notes
     if profile:
         # Everything the guide was made from: every table and field with type, how complete it is
         # and distinct counts, dates and cadence, category values, and the customer's semantic

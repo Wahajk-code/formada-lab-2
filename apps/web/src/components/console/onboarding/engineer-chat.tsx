@@ -6,7 +6,7 @@ import { ChatTurn } from "@/components/console/onboarding/chat-turn";
 import { ThinkingMark } from "@/components/console/onboarding/thinking-mark";
 import { Icon } from "@/components/ui/icon";
 import type { AssistantTurn } from "@/lib/client-api";
-import { CHANGE_WORD, impliedCommand, isChange, looksLikeChange, parseCommand, withoutChangeWord, type ChatCommand } from "@/lib/mentions";
+import { CHANGE_WORD, impliedCommand, isChange, looksLikeChange, parseCommand, withoutChangeWord, type ChatCommand, type SlashCommand } from "@/lib/mentions";
 
 export type RerunConfig = {
   disabled: boolean;
@@ -48,6 +48,12 @@ type Props = {
   /** Direct commands (/confirm, /lock, /unlock, /remove) this page supports; they act on what is attached. */
   commands?: ChatCommand[];
   onCommand?: (cmd: ChatCommand, rest: string) => void;
+  /** What the "/" menu offers, like the command menu of a code editor. */
+  slash?: SlashCommand[];
+  /** Take the person to what a chip or a source points at, and light it up. */
+  onJump?: (target: { id?: string; source?: string }) => void;
+  onAskClient?: (text: string) => Promise<string | null>;
+  onSaveNote?: (text: string) => Promise<string | null>;
 };
 
 /** `note` replaces the chip's hover text (for example "Measured: read-only"). */
@@ -107,6 +113,10 @@ function Chat({
   onChange,
   commands = [],
   onCommand,
+  slash = [],
+  onJump,
+  onAskClient,
+  onSaveNote,
   draft,
   setDraft,
   expanded,
@@ -134,6 +144,37 @@ function Chat({
     onMentions?.([]);
   };
   const byId = new Map(mentionables.map((m) => [m.id, m]));
+  // The "/" menu: command names while one is being typed, then the choices that can follow it.
+  const [slashAt, setSlashAt] = useState(0);
+  const [slashOff, setSlashOff] = useState(false);
+  const slashList: { insert: string; name: string; hint: string }[] = (() => {
+    if (!slash.length || slashOff) return [];
+    const typing = /^\/([a-z-]*)$/i.exec(draft);
+    if (typing)
+      return slash
+        .filter((c) => c.name.startsWith(typing[1].toLowerCase()))
+        .map((c) => ({ insert: `/${c.name} `, name: `/${c.name}`, hint: `${c.hint}${c.args ? `  ${c.args}` : ""}` }));
+    const arg = /^\/([a-z-]+)\s+(\S*)$/i.exec(draft);
+    const cmd = arg ? slash.find((c) => c.name === arg[1].toLowerCase()) : undefined;
+    if (arg && cmd?.options)
+      return cmd.options
+        .filter((o) => o.value.startsWith(arg[2].toLowerCase()) && o.value !== arg[2].toLowerCase())
+        .map((o) => ({ insert: `/${cmd.name} ${o.value} `, name: o.value, hint: o.hint }));
+    return [];
+  })();
+  const chooseSlash = (item: { insert: string }) => {
+    setDraft(item.insert);
+    setSlashOff(false);
+    setSlashAt(0);
+  };
+  const [confirmClear, setConfirmClear] = useState(false);
+  const clearDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const d = clearDialog.current;
+    if (!d) return;
+    if (confirmClear && !d.open) d.showModal();
+    if (!confirmClear && d.open) d.close();
+  }, [confirmClear]);
   const options = picker
     ? mentionables
         .filter((m) => !mentions.includes(m.id) && `${m.kind} ${m.label}`.toLowerCase().includes(picker.query.toLowerCase()))
@@ -209,7 +250,7 @@ function Chat({
         {hasConversation ? (
           <ol className="engineer-chat-log" role="log" aria-label="Conversation history" aria-live="polite" aria-relevant="additions text">
             {turns.map((t, i) => (
-              <ChatTurn key={`${i}:${t.at ?? 0}`} turn={t} canEdit={Boolean(onResend) && !busy && (!t.scope || t.scope === scope)} elsewhere={t.scope && t.scope !== scope ? t.scope : null} onResend={(text) => onResend?.(i, text)} onProgress={follow} />
+              <ChatTurn key={`${i}:${t.at ?? 0}`} turn={t} canEdit={Boolean(onResend) && !busy && (!t.scope || t.scope === scope)} elsewhere={t.scope && t.scope !== scope ? t.scope : null} onResend={(text) => onResend?.(i, text)} onProgress={follow} onJump={onJump} onAskClient={onAskClient} onSaveNote={onSaveNote} />
             ))}
             {busy && (
               <>
@@ -263,7 +304,13 @@ function Chat({
               {context.map((c) => (
                 <span key={c.id} className="mention-chip is-context" title="Attached earlier. It stays in the conversation until you remove it.">
                   <span aria-hidden="true">@</span>
-                  {c.label}
+                  {onJump ? (
+                    <button type="button" className="chip-jump" onClick={() => onJump({ id: c.id })} title="Show where this is on the page">
+                      {c.label}
+                    </button>
+                  ) : (
+                    c.label
+                  )}
                   {onDropContext && (
                     <button type="button" aria-label={`Remove ${c.label} from the context`} onClick={() => onDropContext(c.id)}>
                       <Icon name="x" size={12} />
@@ -280,7 +327,13 @@ function Chat({
                 return (
                   <span key={id} className={`mention-chip${m?.locked ? " is-locked" : ""}`} title={m?.note ?? (m?.locked ? "Locked: it will not be changed" : "Can be changed")}>
                     <span aria-hidden="true">@</span>
-                    {m?.label ?? id}
+                    {onJump ? (
+                      <button type="button" className="chip-jump" onClick={() => onJump({ id })} title="Show where this is on the page">
+                        {m?.label ?? id}
+                      </button>
+                    ) : (
+                      (m?.label ?? id)
+                    )}
                     {m?.locked && <Icon name="lock" size={12} />}
                     <button type="button" aria-label={`Remove ${m?.label ?? id}`} onClick={() => onMentions?.(mentions.filter((x) => x !== id))}>
                       <Icon name="x" size={12} />
@@ -323,9 +376,31 @@ function Chat({
               onChange={(e) => {
                 setDraft(e.target.value);
                 setOffer(null);
+                setSlashOff(false);
+                setSlashAt(0);
                 watch(e.target.value, e.target.selectionStart ?? e.target.value.length);
               }}
               onKeyDown={(e) => {
+                if (slashList.length) {
+                  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                    e.preventDefault();
+                    const n = slashList.length;
+                    setSlashAt((slashAt + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+                    return;
+                  }
+                  const chosen = slashList[Math.min(slashAt, slashList.length - 1)];
+                  // Enter sends a finished command; Tab, and Enter on a half-typed one, complete it.
+                  const finished = slashList.length === 1 && draft.trim() === chosen.name && !chosen.insert.includes("  ");
+                  if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !finished)) {
+                    e.preventDefault();
+                    chooseSlash(chosen);
+                    return;
+                  }
+                  if (e.key === "Escape") {
+                    setSlashOff(true);
+                    return;
+                  }
+                }
                 if (picker && options.length) {
                   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                     e.preventDefault();
@@ -348,6 +423,21 @@ function Chat({
                 submit("ask");
               }}
             />
+            {slashList.length > 0 && (
+              <ul className="mention-picker" role="listbox" aria-label="Commands">
+                <li className="slash-head" aria-hidden="true">
+                  Commands
+                </li>
+                {slashList.map((c, i) => (
+                  <li key={c.insert} role="option" aria-selected={i === slashAt}>
+                    <button type="button" className={i === slashAt ? "on" : ""} onMouseDown={(e) => { e.preventDefault(); chooseSlash(c); }} onMouseEnter={() => setSlashAt(i)}>
+                      <span className="slash-name">{c.name}</span>
+                      <span className="slash-hint">{c.hint}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
             {picker && (
               <ul className="mention-picker" role="listbox" aria-label="Cards you can mention">
                 {options.length ? (
@@ -399,7 +489,7 @@ function Chat({
           <p className="engineer-chat-note">
             <Icon name="pen" size={15} />
             <span>
-              Start a message with <b>{CHANGE_WORD}</b> to have the AI change what you attached, whatever it thinks of the change. You see every change before it is applied.
+              Start a message with <b>{CHANGE_WORD}</b> to have the AI change what you attached, whatever it thinks of the change. Locked cards it names are opened once you confirm. You see every change before it is applied.
             </span>
           </p>
         )}
@@ -407,7 +497,7 @@ function Chat({
           <p className="engineer-chat-note">
             <Icon name="check" size={15} />
             <span>
-              Or do it directly on what you attached: {commands.map((c) => `/${c}`).join(", ")}. No AI is involved, and the reply says what was done.
+              Type <b>/</b> to see every command. Directly: {commands.map((c) => `/${c}`).join(", ")}. No AI is involved, and the reply says what was done.
             </span>
           </p>
         )}
@@ -415,11 +505,33 @@ function Chat({
           <p className="engineer-chat-note">
             <Icon name="clock" size={15} />
             <span>This conversation is saved until onboarding is done.</span>
-            <button type="button" className="engineer-clear" onClick={onClear}>
+            <button type="button" className="engineer-clear" onClick={() => setConfirmClear(true)}>
               Clear it
             </button>
           </p>
         )}
+        <dialog ref={clearDialog} className="confirm-dialog" aria-labelledby="clear-chat-title" onClose={() => setConfirmClear(false)}>
+          <form
+            method="dialog"
+            onSubmit={() => {
+              onClear?.();
+              setConfirmClear(false);
+            }}
+          >
+            <h4 id="clear-chat-title">Clear this conversation?</h4>
+            <p>
+              The messages and what you attached are removed from this browser, on every page of the onboarding. Saved notes, decisions on issues and everything you changed on the cards are kept.
+            </p>
+            <div className="confirm-actions">
+              <button type="button" className="btn btn-secondary" onClick={() => setConfirmClear(false)}>
+                Keep it
+              </button>
+              <button type="submit" className="btn btn-primary" autoFocus>
+                Clear the conversation
+              </button>
+            </div>
+          </form>
+        </dialog>
       </div>
     </section>
   );

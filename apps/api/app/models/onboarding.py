@@ -9,7 +9,18 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -89,6 +100,31 @@ class OnboardingMessage(UUIDPk, TenantScoped, Timestamped, Base):
     side: Mapped[str] = mapped_column(String(10))
     author: Mapped[str] = mapped_column(String(200))  # display name, never an email
     body: Mapped[str] = mapped_column(Text)
+
+
+class OnboardingNote(UUIDPk, TenantScoped, Timestamped, Base):
+    """A decision the team saved once ("ignore stock rows before March"): every later run of its
+    step is told about it. step is None for a note that applies to all steps. Internal only."""
+
+    __tablename__ = "onboarding_note"
+
+    step: Mapped[str | None] = mapped_column(String(20))
+    text: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(String(10), default="manual")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str] = mapped_column(String(320))
+
+
+class OnboardingChatTurn(UUIDPk, TenantScoped, Timestamped, Base):
+    """One message of the team's conversation with the engineering assistant, in order (`seq`).
+    Archived (hidden) when the team clears the chat or the workspace goes live; never deleted."""
+
+    __tablename__ = "onboarding_chat_turn"
+
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=False))
+    author: Mapped[str] = mapped_column(String(320))
+    turn: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class OrgDraft(UUIDPk, TenantScoped, Base):

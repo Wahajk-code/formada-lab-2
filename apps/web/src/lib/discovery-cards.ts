@@ -151,7 +151,11 @@ export function issueTables(out: any, issue: any): string[] {
   return facts.length === 1 ? facts : [];
 }
 
-function issueAreas(out: any, issue: any): AreaKey[] {
+/** The areas an issue touches. The table names in its columns decide first: a table of the customer's
+ * views is not one of the guide's own tables, and would otherwise be filed under the one that is. */
+export function issueAreas(out: any, issue: any): AreaKey[] {
+  const named = (issue.columns ?? []).filter((c: any) => String(c).includes(".")).map((c: any) => String(c).split(".").slice(0, -1).join("."));
+  if (named.length) return [...new Set<AreaKey>(named.map((t: string) => areaOf(t)))];
   return [...new Set(issueTables(out, issue).map(areaOf))];
 }
 
@@ -229,4 +233,6 @@ export type CardSuggestion = {
   locked: { card_id: string; reason: string }[];
   large: boolean;
   note: string;
+  /** Locked cards an explicit /change named: applying opens them, after the team confirms. */
+  will_unlock?: { card_id: string; label: string }[];
 };

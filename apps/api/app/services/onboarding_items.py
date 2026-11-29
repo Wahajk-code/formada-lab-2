@@ -12,6 +12,7 @@ change ONE item, by hand or by asking the AI, and nothing else moves:
 import json
 import re
 import uuid
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -22,6 +23,7 @@ from app.core.errors import Conflict, Invalid, NotFound
 from app.core.logging import get_logger
 from app.domain import discovery_benchmark as benchmark
 from app.domain import discovery_cards as dc
+from app.domain import discovery_diff, issue_status
 from app.domain import onboarding as ob
 from app.domain.config import SCHEMA, coerce
 from app.integrations.llm import get_llm
@@ -262,11 +264,7 @@ async def _save(
 
     checks["edited_by"] = actor
     checks["edited_item"] = key
-    result = await svc._edited_copy(actor, tenant_id, base, data, checks)
-    async with tenant_tx("service", tenant_id) as s:
-        row = await s.get(OnboardingStep, uuid.UUID(result["step_id"]))
-        assert row is not None
-        row.notes = note[:2000]
+    result = await svc._edited_copy(actor, tenant_id, base, data, checks, what=note)
     return {
         **result,
         "item": key,
@@ -513,11 +511,7 @@ async def _save_section(
 ) -> dict[str, Any]:
     data.setdefault("unlocked_cards", [])
     checks = {**(base.checks or {}), "edited_by": actor, "edited_section": section}
-    result = await svc._edited_copy(actor, tenant_id, base, data, checks)
-    async with tenant_tx("service", tenant_id) as s:
-        row = await s.get(OnboardingStep, uuid.UUID(result["step_id"]))
-        assert row is not None
-        row.notes = note[:2000]
+    result = await svc._edited_copy(actor, tenant_id, base, data, checks, what=note)
     return {**result, "section": section}
 
 
@@ -645,12 +639,7 @@ async def _save_cards(
 ) -> dict[str, Any]:
     data.setdefault("unlocked_cards", [])
     checks = {**(base.checks or {}), "edited_by": actor, "edited_cards": touched}
-    result = await svc._edited_copy(actor, tenant_id, base, data, checks)
-    async with tenant_tx("service", tenant_id) as s:
-        row = await s.get(OnboardingStep, uuid.UUID(result["step_id"]))
-        assert row is not None
-        row.notes = note[:2000]
-    return result
+    return await svc._edited_copy(actor, tenant_id, base, data, checks, what=note)
 
 
 def _check_shape(data: dict[str, Any]) -> None:
@@ -764,7 +753,11 @@ async def card_context(tenant_id: uuid.UUID, ids: list[str]) -> list[dict[str, A
 
 
 async def suggest_card_changes(
-    tenant_id: uuid.UUID, step_id: uuid.UUID, ids: list[str], instruction: str
+    tenant_id: uuid.UUID,
+    step_id: uuid.UUID,
+    ids: list[str],
+    instruction: str,
+    unlock: bool = False,
 ) -> dict[str, Any]:
     """Ask the AI how to change the cards the team named. Nothing is saved: the team sees each
     before and after and applies what they want. The AI sees only the named cards."""
@@ -794,6 +787,16 @@ async def suggest_card_changes(
     if unknown:
         raise NotFound(f"card {unknown[0]}")
     fixed = {i: reason for i in ids if (reason := dc.is_locked(out, i))}
+    will_unlock: list[str] = []
+    if unlock:
+        # An explicit /change names the cards on purpose: the locked ones may change too, and the
+        # team is told which ones, and confirms, before anything is applied.
+        will_unlock = [i for i in fixed if not dc.is_fact(i)]
+        out = {
+            **out,
+            "unlocked_cards": sorted(set(out.get("unlocked_cards", [])) | set(will_unlock)),
+        }
+        fixed = {}
     editable = [i for i in ids if i not in fixed]
     if not editable:
         raise Conflict("every card you named is locked; unlock one to change it")
@@ -859,6 +862,11 @@ async def suggest_card_changes(
         "changes": applied,
         "refused": refused + more,
         "locked": [{"card_id": i, "reason": r} for i, r in fixed.items()],
+        "will_unlock": [
+            {"card_id": i, "label": dc.label(cards[i][0], cards[i][1], dc.owner_of(out, i))}
+            for i in will_unlock
+            if i in cards
+        ],
         "large": len(applied) > dc.LARGE_CHANGES or len(editable) > 5,
         "note": result.parsed.note,
     }
@@ -871,15 +879,26 @@ async def apply_card_changes(
     changes: list[dict[str, Any]],
     note: str,
     confirm_large: bool,
+    unlock: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Apply changes the team approved. Every rule is checked again here, not trusted."""
+    """Apply changes the team approved. Every rule is checked again here, not trusted.
+
+    `unlock` names locked cards the team agreed to open for this change (an explicit /change);
+    only cards that are really locked are opened, and they stay open afterwards, like any card the
+    AI changed."""
     if len(changes) > 40:
         raise Invalid("too many changes at once")
     base = await _cards_base(tenant_id, step_id)
     profile = (base.input or {}).get("profile", {})
-    data, applied, refused = dc.apply_changes(
-        base.output or {}, changes, lock=False, profile=profile
-    )
+    current = base.output or {}
+    opened = [
+        c for c in dict.fromkeys(unlock or []) if dc.is_locked(current, c) and not dc.is_fact(c)
+    ]
+    work = {
+        **current,
+        "unlocked_cards": sorted(set(current.get("unlocked_cards", [])) | set(opened)),
+    }
+    data, applied, refused = dc.apply_changes(work, changes, lock=False, profile=profile)
     if refused and not applied:
         raise Invalid("; ".join(f"{r['field']}: {r['reason']}" for r in refused))
     if not applied:
@@ -891,7 +910,67 @@ async def apply_card_changes(
     said = " ".join(note.split())[:300]
     note_text = f"{len(applied)} card changes by AI: {said}"
     saved = await _save_cards(actor, tenant_id, base, data, note_text, ids)
-    return {**saved, "applied": applied, "refused": refused}
+    return {**saved, "applied": applied, "refused": refused, "unlocked": opened}
+
+
+async def set_issue_status(
+    actor: str, tenant_id: uuid.UUID, step_id: uuid.UUID, cid: str, status: str, note: str
+) -> dict[str, Any]:
+    """Record what the team decided about one data issue: open, answered, risk accepted, fixed."""
+    base = await _cards_base(tenant_id, step_id)
+    try:
+        data = issue_status.set_status(
+            base.output or {}, cid, status, note, actor, datetime.now(UTC).isoformat()
+        )
+    except ValueError as exc:
+        raise Invalid(str(exc)) from exc
+    title = next(
+        (i["title"] for i in data.get("quality_issues", []) if issue_status.issue_id(i) == cid), cid
+    )
+    saved = await _save_cards(
+        actor, tenant_id, base, data, f"issue {issue_status.WORDS[status].lower()}: {title}", [cid]
+    )
+    return {
+        **saved,
+        "issue_status": data.get("issue_status", {}),
+        "summary": issue_status.summary(data),
+    }
+
+
+async def changes_since_last(tenant_id: uuid.UUID) -> dict[str, Any]:
+    """What differs between the newest Discovery answer and the scan before it. The earlier scan is
+    the newest one made from a different profile: a hand edit or a lock is not a new scan."""
+    async with tenant_tx("service", tenant_id) as s:
+        rows = (
+            await s.scalars(
+                select(OnboardingStep)
+                .where(OnboardingStep.step == "discovery", OnboardingStep.output.is_not(None))
+                .order_by(OnboardingStep.created_at.desc())
+            )
+        ).all()
+    rows = [r for r in rows if not (r.output or {}).get("raw")]
+    if not rows:
+        return {"has_previous": False, "text": "There is no Discovery answer yet."}
+    current = rows[0]
+    earlier = next((r for r in rows[1:] if r.input != current.input), None)
+    if earlier is None:
+        return {
+            "has_previous": False,
+            "text": "This is the first scan of this customer's data: nothing to compare with yet.",
+        }
+    found = discovery_diff.diff(
+        earlier.output or {},
+        current.output or {},
+        (earlier.input or {}).get("profile") or {},
+        (current.input or {}).get("profile") or {},
+    )
+    when = f" ({earlier.created_at:%d %b %Y} to {current.created_at:%d %b %Y})"
+    return {
+        "has_previous": True,
+        **found,
+        "since": earlier.created_at.isoformat(),
+        "text": discovery_diff.as_text(found, when),
+    }
 
 
 async def remove_join_card(

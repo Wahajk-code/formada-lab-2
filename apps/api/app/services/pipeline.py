@@ -53,7 +53,7 @@ from app.repositories import cards as card_repo
 from app.repositories import org as org_repo
 from app.repositories import pipeline as repo
 from app.repositories import runs as run_repo
-from app.services import mapping_health
+from app.services import mapping_health, onboarding_context, onboarding_notes
 from app.services.llm_settings import Choice, effective_choice
 from app.services.runs import step
 
@@ -338,6 +338,11 @@ async def detect_signals(
                 delete(Signal).where(Signal.run_id == run_id, Signal.role_node_id == role_id)
             )
             decisions, snapshot_of = await detect_role(s, tenant, run_id, role_id, rules)
+            # What onboarding learned about the data behind each metric (approved Discovery only).
+            learned = await onboarding_context.load(s)
+            caveats = {
+                m.key: onboarding_context.caveats(learned, m.sql_template_key) for _rm, m in pairs
+            }
             drafts = [d.signal for d in decisions]
             for d in decisions:
                 metric_id, snapshot_id, sql_text = snapshot_of[id(d.signal)]
@@ -363,6 +368,7 @@ async def detect_signals(
                         evidence={
                             **sig.evidence,
                             **_trust(sig.evidence, rules),
+                            **({"data_caveats": c} if (c := caveats.get(sig.metric_key)) else {}),
                             "source": {"snapshot_id": str(snapshot_id), "sql": sql_text},
                         },
                         status=d.status,
@@ -439,6 +445,7 @@ async def build_role_prompt(
                     ActiveRule(r.rule_type, r.text) for r in await repo.active_rules(s, role_id)
                 ],
                 signals=[_prompt_signal(sig, key) for sig, key in signals],
+                team_context=await onboarding_notes.active_for(tenant_id, "cards"),
             )
             examples = 0
             rules = await org_repo.rules(s)

@@ -111,6 +111,9 @@ export function Checklist({
 
 /** Approving past an open warning needs a one-line reason (audited). */
 export function blockingChecks(state: OnboardingState, step: ThreadStep) {
+  const all = (state.review?.checklists[step] ?? []).filter((c) => !c.ok && !c.soft);
+  // Discovery shows no checklist, but a High issue nobody has decided on still needs a reason.
+  if (step === "discovery") return all.filter((c) => c.key === "high_decided");
   if (!HAS_CHECKLIST(step)) return [];
-  return (state.review?.checklists[step] ?? []).filter((c) => !c.ok && !c.soft);
+  return all;
 }

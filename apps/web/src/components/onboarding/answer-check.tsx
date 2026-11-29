@@ -7,7 +7,7 @@ import type { AnswerCheck } from "@/lib/client-api";
 import { cn } from "@/lib/utils";
 
 /** Under an AI answer: what code checked (ADR 0029). The team also sees the sources it used. */
-export function AnswerCheckLine({ check, audience }: { check: AnswerCheck; audience: "team" | "client" }) {
+export function AnswerCheckLine({ check, audience, onJump }: { check: AnswerCheck; audience: "team" | "client"; onJump?: (source: string) => void }) {
   const t = useTranslations("plain.check");
   const flagged = check.unverified.length > 0;
   const Icon = flagged || check.grounded === "no" ? AlertTriangle : check.grounded === "partly" ? HelpCircle : CheckCircle2;
@@ -26,11 +26,17 @@ export function AnswerCheckLine({ check, audience }: { check: AnswerCheck; audie
       </p>
       {audience === "team" && check.sources.length > 0 && (
         <p className="flex flex-wrap gap-1">
-          {check.sources.map((s) => (
-            <span key={s} className="rounded-full bg-card px-1.5 py-px font-mono text-[10px] text-muted-foreground ring-1 ring-border">
-              {s}
-            </span>
-          ))}
+          {check.sources.map((s) =>
+            onJump ? (
+              <button key={s} type="button" onClick={() => onJump(s)} title="Show where this is on the page" className="rounded-full bg-card px-1.5 py-px font-mono text-[10px] text-muted-foreground ring-1 ring-border hover:text-foreground hover:ring-[#6f4ec9]">
+                {s}
+              </button>
+            ) : (
+              <span key={s} className="rounded-full bg-card px-1.5 py-px font-mono text-[10px] text-muted-foreground ring-1 ring-border">
+                {s}
+              </span>
+            ),
+          )}
         </p>
       )}
     </div>

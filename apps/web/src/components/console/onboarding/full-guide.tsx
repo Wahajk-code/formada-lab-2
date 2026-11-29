@@ -1,9 +1,9 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any -- agent outputs are schema-checked JSON */
 
-import { Fragment, useMemo } from "react";
+import { Fragment, useMemo, useState } from "react";
 
-import { CardBar, CardEditor, GroupBar, type CardCtx } from "@/components/console/onboarding/card-tools";
+import { CardBar, CardEditor, GroupBar, RowAt, type CardCtx } from "@/components/console/onboarding/card-tools";
 import { DataTimeline } from "@/components/console/onboarding/data-timeline";
 import {
   COVERAGE,
@@ -25,7 +25,7 @@ import {
   Sub,
 } from "@/components/console/onboarding/review-kit";
 import { Icon } from "@/components/ui/icon";
-import { areaOf, cardId, issueTables, OVERVIEW, type AreaKey, type CardKind } from "@/lib/discovery-cards";
+import { areaOf, cardId, issueAreas, OVERVIEW, type AreaKey, type CardKind } from "@/lib/discovery-cards";
 import type { OnboardingGuide } from "@/lib/console-api";
 import { cn } from "@/lib/utils";
 
@@ -91,6 +91,87 @@ function Tools({ kind, item, owner, ctx }: { kind: CardKind; item: any; owner?: 
 }
 const openClass = (ctx: CardCtx | undefined, kind: CardKind, item: any) => ctx?.unlocked.has(cardId(kind, item)) && "is-open";
 
+const DECISIONS: { value: string; label: string }[] = [
+  { value: "open", label: "Open" },
+  { value: "answered", label: "Client answered" },
+  { value: "accepted_risk", label: "Risk accepted" },
+  { value: "fixed", label: "Fixed" },
+];
+
+/** What the team decided about an issue. A High issue left open blocks completing Discovery. */
+function IssueDecision({ q, ctx }: { q: any; ctx: CardCtx }) {
+  const id = cardId("issue", q);
+  const now = ctx.issueStatus?.[id];
+  const [pick, setPick] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  if (!ctx.onIssueStatus) return null;
+  const status = now?.status ?? "open";
+  const needsNote = pick === "accepted_risk";
+  const save = async (value: string, text: string) => {
+    setSaving(true);
+    setError(null);
+    const err = await ctx.onIssueStatus?.(id, value, text);
+    setSaving(false);
+    if (err) setError(err);
+    else {
+      setPick(null);
+      setNote("");
+    }
+  };
+  return (
+    <div className={cn("issue-decision", status === "open" && q.severity === "high" && "is-needed")} data-issue-id={id}>
+      <span className="issue-decision-label">
+        {status === "open" ? (q.severity === "high" ? "Needs a decision before you complete Discovery" : "Decision") : `Decision: ${DECISIONS.find((d) => d.value === status)?.label}`}
+      </span>
+      <div className="issue-decision-options" role="group" aria-label="Decision on this issue">
+        {DECISIONS.map((d) => (
+          <button
+            key={d.value}
+            type="button"
+            className={cn("issue-chip", (pick ?? status) === d.value && "on")}
+            aria-pressed={(pick ?? status) === d.value}
+            disabled={!ctx.can || saving}
+            onClick={() => (d.value === "accepted_risk" ? setPick("accepted_risk") : void save(d.value, ""))}
+          >
+            {saving && pick === null && d.value === status ? <span className="btn-spinner" aria-hidden="true" /> : null}
+            {d.label}
+          </button>
+        ))}
+      </div>
+      {needsNote && (
+        <div className="issue-decision-note">
+          <input value={note} maxLength={500} placeholder="Why is this risk accepted?" onChange={(e) => setNote(e.target.value)} autoFocus />
+          <button type="button" className="btn btn-primary" disabled={saving || note.trim().length < 5} onClick={() => void save("accepted_risk", note)}>
+            Save
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => setPick(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {now?.note && status !== "open" && (
+        <small className="rv-muted">
+          {now.note} · {now.by}
+        </small>
+      )}
+      {error && <small role="alert">{error}</small>}
+    </div>
+  );
+}
+
+/** One line of a list with its @ beside it. Without a card context the line stands alone. */
+function TaggedLine({ id, label, cards, children }: { id: string; label: string; cards?: CardCtx; children: React.ReactNode }) {
+  if (!cards) return <>{children}</>;
+  return (
+    <div className="rv-line">
+      {children}
+      <RowAt id={id} ctx={cards} label={label} />
+    </div>
+  );
+}
+
 export function IssueRow({ q, ctx }: { q: any; ctx?: CardCtx }) {
   return (
     <article className={cn("rv-item card-hover", openClass(ctx, "issue", q))}>
@@ -105,6 +186,7 @@ export function IssueRow({ q, ctx }: { q: any; ctx?: CardCtx }) {
           ["What we do", humanDates(q.suggested_handling)],
         ]}
       />
+      {ctx && <IssueDecision q={q} ctx={ctx} />}
       <Tools kind="issue" item={q} ctx={ctx} />
     </article>
   );
@@ -264,7 +346,7 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
       core,
       coverage: cov,
       links: links.filter((l) => areaOf(l.from) === a.key),
-      issues: issues.filter((q) => issueTables(out, q).some((t) => areaOf(t) === a.key)),
+      issues: issues.filter((q) => issueAreas(out, q).includes(a.key)),
     };
   }).filter((s) => s.base.length || s.sem.length || s.coverage.length);
   const placed = new Set(sections.flatMap((s) => s.issues));
@@ -501,6 +583,7 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
                             <th scope="col">From</th>
                             <th scope="col">To</th>
                             <th scope="col">Matched on</th>
+                            {cards && <th scope="col" className="row-at-col"><span className="sr-only">Add to chat</span></th>}
                           </tr>
                         </thead>
                         <tbody>
@@ -511,6 +594,11 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
                               <td>
                                 <code>{l.keys === l.ref ? l.keys : `${l.keys} = ${l.ref}`}</code>
                               </td>
+                              {cards && (
+                                <td className="row-at-col">
+                                  <RowAt id={cardId("link", { from_table: l.from, keys: l.keys, to_table: l.to, ref_keys: l.ref })} ctx={cards} label={`${nameOf(l.from)} to ${nameOf(l.to)}`} />
+                                </td>
+                              )}
                             </tr>
                           ))}
                         </tbody>
@@ -529,11 +617,13 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
                           label="measures"
                           text={(m) => `${m.name} ${m.comment}`}
                           render={(m) => (
-                            <div key={m.name} className="rv-def">
-                              <b>{humanName(m.name)}</b>
-                              <span>{m.comment || ""}</span>
-                              <code>{m.expression}</code>
-                            </div>
+                            <TaggedLine key={m.name} id={`f:vfield:${t.table}.${m.name}`} label={m.name} cards={cards}>
+                              <div className="rv-def">
+                                <b>{humanName(m.name)}</b>
+                                <span>{m.comment || ""}</span>
+                                <code>{m.expression}</code>
+                              </div>
+                            </TaggedLine>
                           )}
                         />
                       </Fold>
@@ -552,15 +642,17 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
                             label="fields"
                             text={(c) => c.column}
                             render={(c) => (
-                              <div key={c.column} className="rv-field">
-                                <code>{c.column}</code>
-                                <small>{(c.type ?? "").toLowerCase()}</small>
-                                <span className={cn("rv-fill", c.fill_pct != null && c.fill_pct < 50 && "low")} title="Share of rows where it is filled">
-                                  <i style={{ ["--p" as string]: `${c.fill_pct ?? 0}%` }} />
-                                  {c.fill_pct == null ? "–" : `${Math.round(c.fill_pct)}% filled`}
-                                </span>
-                                <small>{c.distinct == null ? "" : `${fmt.count(c.distinct)} distinct`}</small>
-                              </div>
+                              <TaggedLine key={c.column} id={`f:column:${t.table}.${c.column}`} label={c.column} cards={cards}>
+                                <div className="rv-field">
+                                  <code>{c.column}</code>
+                                  <small>{(c.type ?? "").toLowerCase()}</small>
+                                  <span className={cn("rv-fill", c.fill_pct != null && c.fill_pct < 50 && "low")} title="Share of rows where it is filled">
+                                    <i style={{ ["--p" as string]: `${c.fill_pct ?? 0}%` }} />
+                                    {c.fill_pct == null ? "–" : `${Math.round(c.fill_pct)}% filled`}
+                                  </span>
+                                  <small>{c.distinct == null ? "" : `${fmt.count(c.distinct)} distinct`}</small>
+                                </div>
+                              </TaggedLine>
                             )}
                           />
                         </Fold>
@@ -574,11 +666,13 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
                             label="fields"
                             text={(d) => `${d.name} ${d.comment}`}
                             render={(d) => (
-                              <div key={d.name} className="rv-def">
-                                <code>{d.name}</code>
-                                <span>{d.comment || ""}</span>
-                                <small>{(d.type ?? "").toLowerCase()}</small>
-                              </div>
+                              <TaggedLine key={d.name} id={`f:vfield:${t.table}.${d.name}`} label={d.name} cards={cards}>
+                                <div className="rv-def">
+                                  <code>{d.name}</code>
+                                  <span>{d.comment || ""}</span>
+                                  <small>{(d.type ?? "").toLowerCase()}</small>
+                                </div>
+                              </TaggedLine>
                             )}
                           />
                         </Fold>

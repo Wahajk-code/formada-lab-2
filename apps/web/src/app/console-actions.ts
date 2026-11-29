@@ -9,6 +9,8 @@ import { api, ApiError, type AssistantTurn, type ThreadStep } from "@/lib/client
 import {
   consoleApi,
   type Evaluation,
+  type IssueStatus,
+  type ThreadStepName,
   type LabTestBody,
   type NewMeasure,
   type OnboardingStepName,
@@ -368,8 +370,49 @@ export async function addDiscoveryLink(
   return attempt(() => consoleApi.addLink(id, stepId, body), ob(id));
 }
 
-export async function suggestCardChanges(id: string, stepId: string, cardIds: string[], instruction: string) {
-  return attempt(() => consoleApi.suggestCards(id, stepId, cardIds, instruction), []);
+export async function suggestCardChanges(id: string, stepId: string, cardIds: string[], instruction: string, unlock = false) {
+  return attempt(() => consoleApi.suggestCards(id, stepId, cardIds, instruction, unlock), []);
+}
+
+// The team's conversation with the assistant is recorded on the server. These only move it.
+export async function loadChat(id: string) {
+  return attempt(() => consoleApi.chat(id), []);
+}
+
+export async function saveChatTurns(id: string, turns: Record<string, unknown>[]) {
+  return attempt(() => consoleApi.appendChat(id, turns), []);
+}
+
+export async function keepChatTurns(id: string, keep: number) {
+  return attempt(() => consoleApi.keepChat(id, keep), []);
+}
+
+export async function archiveChat(id: string) {
+  return attempt(() => consoleApi.clearChat(id), []);
+}
+
+export async function listSavedNotes(id: string) {
+  return attempt(() => consoleApi.notes(id), []);
+}
+
+export async function saveNote(id: string, text: string, step: ThreadStepName | null, source: "manual" | "chat" = "manual") {
+  return attempt(() => consoleApi.addNote(id, text, step, source), ob(id));
+}
+
+export async function deleteNote(id: string, noteId: string) {
+  return attempt(() => consoleApi.removeNote(id, noteId), ob(id));
+}
+
+export async function discoveryChanges(id: string) {
+  return attempt(() => consoleApi.discoveryChanges(id), []);
+}
+
+export async function runDiscoveryCheck(id: string, stepId: string, kind: string, args: Record<string, string> = {}) {
+  return attempt(() => consoleApi.discoveryProbe(id, stepId, kind, args), ob(id));
+}
+
+export async function setIssueDecision(id: string, stepId: string, issueId: string, status: IssueStatus, note: string) {
+  return attempt(() => consoleApi.issueStatus(id, stepId, issueId, status, note), ob(id));
 }
 
 export async function applyCardChanges(
@@ -378,8 +421,9 @@ export async function applyCardChanges(
   changes: { card_id: string; field: string; value: unknown }[],
   note: string,
   confirmLarge: boolean,
+  unlock: string[] = [],
 ) {
-  return attempt(() => consoleApi.applyCards(id, stepId, changes, note, confirmLarge), ob(id));
+  return attempt(() => consoleApi.applyCards(id, stepId, changes, note, confirmLarge, unlock), ob(id));
 }
 
 export async function editMetricsProposal(id: string, stepId: string, edits: Record<string, unknown>[]) {
