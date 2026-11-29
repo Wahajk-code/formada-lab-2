@@ -26,8 +26,14 @@ class RulesConfig:
     note_score_factor: float = 0.25
     # An item always past its limit raises a signal only when it has moved this much from its own usual level
     threshold_move_pct: float = 10.0
+    # When this share of a metric's items move together (a season, a reload), it is one event: only
+    # the items moving at least `common_move_outlier_x` times the typical amount raise a signal
+    common_move_pct: float = 25.0
+    common_move_outlier_x: float = 2.0
+    common_move_min_items: int = 8
     control_total_tolerance_pct: float = 1.0
     backtest_noisy_week_pct: float = 60.0
+    backtest_noisy_entity_pct: float = 10.0
     backtest_lead_weeks: int = 4
     backtest_min_caught_pct: float = 80.0
     stability_min_agreement_pct: float = 90.0
@@ -141,10 +147,14 @@ SCHEMA: dict[str, Setting] = {
     "card_expiry_days": Setting("cards", "Card expiry", "Open cards without action expire after this many days.", 7, 120, "days"),
     "note_days_over": Setting("cards", "Duration that needs a check", "A duration in days above this gets a note on its card to check that the dates behind it are actual dates.", 30, 730, "days"),
     "note_jump_ratio": Setting("cards", "Jump that needs a check", "A number this many times above (or one over this many times below) its usual level gets a note on its card to confirm it at the source, since such jumps are often a data problem.", 1.5, 20.0, "x"),
+    "common_move_pct": Setting("detection", "Items moving together", "When this share of a metric's items move together (a season, a stock reload), that is one event for the whole network, not a problem at each item. Only the items that move much more than the rest raise a signal.", 5.0, 100.0, "%"),
+    "common_move_outlier_x": Setting("detection", "Outlier in a common move", "In a common move, an item raises a signal only when it moves at least this many times the typical item.", 1.0, 10.0, "x"),
+    "common_move_min_items": Setting("detection", "Items needed for a common move", "A common move is looked for only in metrics with at least this many items.", 3, 200, "items"),
     "threshold_move_pct": Setting("detection", "Move that counts past a limit", "An item that is always past its alert limit is not news. It raises a signal only when it has moved at least this much from its own usual level, or when it newly crosses the limit. 0 means every week past the limit raises one.", 0.0, 200.0, "%"),
     "note_score_factor": Setting("cards", "Rank of a doubtful number", "A number that code finds hard to believe (a jump of many times, over 100%, an impossible delay) counts for this share of its money when cards are ranked, so a likely data problem does not take the top place. 1 means no discount.", 0.05, 1.0, "x"),
     "note_min_history_weeks": Setting("cards", "History that needs a note", "A card based on fewer weeks of history than this says so.", 2, 52, "weeks"),
     "control_total_tolerance_pct": Setting("cards", "Control total tolerance", "How far our number may be from a figure the client gave us before it counts as not matching, as a percentage of their figure.", 0.0, 20.0, "%"),
+    "backtest_noisy_entity_pct": Setting("detection", "Too-noisy share of items", "A metric is called too noisy only when it also flags at least this share of its items in an average replayed week. A metric over 60 stores that flags 2 of them in most weeks is not noisy; one that flags a tenth of them every week is.", 1.0, 100.0, "%"),
     "backtest_noisy_week_pct": Setting("detection", "Too-noisy backtest", "When replayed on a client's history, a metric that would have raised a signal in more than this share of weeks is called too noisy.", 10.0, 100.0, "%"),
     "backtest_lead_weeks": Setting("detection", "Backtest look-back", "A real incident counts as caught when a signal for it fired within this many weeks before it.", 1, 26, "weeks"),
     "backtest_min_caught_pct": Setting("detection", "Incidents to catch", "The share of the real incidents a client names that the replay must catch.", 10.0, 100.0, "%"),
@@ -210,10 +220,14 @@ SIMPLE: dict[str, str] = {
     "rollup_top_n": "How many of their team's cards a manager also sees.",
     "note_days_over": "How long a duration may be before its card says to check the dates.",
     "note_jump_ratio": "How many times its usual level a number may jump before its card says to check the data.",
+    "common_move_pct": "The share of items that must move together for it to count as one network-wide event.",
+    "common_move_outlier_x": "How many times the typical move an item needs to stand out in a network-wide event.",
+    "common_move_min_items": "The fewest items a metric needs before a network-wide event is looked for.",
     "threshold_move_pct": "How far from its own usual level an item past its limit must move before it raises a signal.",
     "note_score_factor": "How much of its money a doubtful number keeps when cards are ranked.",
     "note_min_history_weeks": "Cards built on less history than this say so.",
     "control_total_tolerance_pct": "How close our numbers must be to the client's own control totals.",
+    "backtest_noisy_entity_pct": "The share of its items a metric must flag in an average week, as well as firing often, to be called too noisy.",
     "backtest_noisy_week_pct": "Replayed on history, a metric firing in more weeks than this is too noisy.",
     "backtest_lead_weeks": "How early a signal must come to count as catching a real incident.",
     "backtest_min_caught_pct": "The share of named incidents the replay must catch.",

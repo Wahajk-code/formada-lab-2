@@ -290,6 +290,7 @@ async def backtest_metric(
     summary = backtest.summarize(
         replayed, known, noisy_week_pct=rules.backtest_noisy_week_pct,
         lead_weeks=rules.backtest_lead_weeks, min_caught_pct=rules.backtest_min_caught_pct,
+        entities=len(series), noisy_entity_pct=rules.backtest_noisy_entity_pct,
     )  # fmt: skip
     summary["entities"] = len(series)
     detail = {"weeks": [r for r in replayed if r["signals"]][-60:]}

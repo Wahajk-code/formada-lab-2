@@ -124,11 +124,17 @@ def summarize(
     noisy_week_pct: float,
     lead_weeks: int,
     min_caught_pct: float,
+    entities: int | None = None,
+    noisy_entity_pct: float = 0.0,
 ) -> dict[str, Any]:
     weeks = len(replayed)
     with_signal = sum(1 for r in replayed if r["signals"])
     eps = episodes(replayed)
     noise_pct = round(with_signal / weeks * 100, 1) if weeks else 0.0
+    # Over many items, "some item fires" is nearly certain each week. What nags is the share of
+    # items flagged in an average week.
+    flagged = sum(len({s["entity"] for s in r["signals"]}) for r in replayed)
+    flagged_pct = round(flagged / weeks / entities * 100, 1) if weeks and entities else None
     caught = catches(replayed, incidents, lead_weeks)
     judged = [c for c in caught if c["status"] != "too_early"]
     caught_n = sum(1 for c in judged if c["status"] == "caught")
@@ -136,9 +142,11 @@ def summarize(
 
     if not weeks:
         verdict, why = "too_short", "There is not enough history to replay yet."
-    elif noise_pct > noisy_week_pct:
+    elif noise_pct > noisy_week_pct and (flagged_pct is None or flagged_pct >= noisy_entity_pct):
         verdict = "noisy"
         why = f"A signal would have fired in {noise_pct:g}% of the weeks: too often to be news."
+        if flagged_pct is not None:
+            why += f" On average {flagged_pct:g}% of its items would have been flagged each week."
     elif caught_pct is not None and caught_pct < min_caught_pct:
         verdict = "misses"
         why = f"It caught {caught_n} of {len(judged)} real incidents ({caught_pct:g}%)."
@@ -159,6 +167,7 @@ def summarize(
         "weeks_replayed": weeks,
         "weeks_with_signal": with_signal,
         "noise_pct": noise_pct,
+        "flagged_item_pct": flagged_pct,
         "episodes": len(eps),
         "longest_episode": max((e["weeks"] for e in eps), default=0),
         "caught_pct": caught_pct,

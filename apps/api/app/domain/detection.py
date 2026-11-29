@@ -208,6 +208,26 @@ def detect_entity(
     )
 
 
+def _move_pct(series: list[Point], rules: RulesConfig) -> float | None:
+    """How far the recent level is from the trailing level, in percent (None when unknowable)."""
+    points = sorted(series, key=lambda p: p.period_start)
+    if len(points) < rules.min_weeks_of_history:
+        return None
+    recent = points[-rules.recent_weeks :]
+    start = recent[0].period_start.toordinal()
+    trailing = [
+        p.value
+        for p in points
+        if start - 7 * rules.trailing_weeks <= p.period_start.toordinal() < start
+    ]
+    if len(trailing) < rules.min_baseline_points:
+        return None
+    base = sum(trailing) / len(trailing)
+    if base == 0:
+        return None
+    return (sum(p.value for p in recent) / len(recent) - base) / abs(base) * 100
+
+
 def detect(
     metric: MetricInfo,
     series_by_entity: dict[str, list[Point]],
@@ -227,4 +247,29 @@ def detect(
         )
         if signal:
             found.append(signal)
+    found = _outliers_of_common_move(found, series_by_entity, rules)
     return sorted(found, key=lambda s: s.est_impact, reverse=True)
+
+
+def _outliers_of_common_move(
+    found: list[SignalDraft], series_by_entity: dict[str, list[Point]], rules: RulesConfig
+) -> list[SignalDraft]:
+    """When many of a metric's items move together (a season, a stock reload) that is one event for
+    the network. Keep the items that moved much more than the typical one, and say so."""
+    n = len(series_by_entity)
+    if n < rules.common_move_min_items or len(found) / n * 100 < rules.common_move_pct:
+        return found
+    moves = [m for s in series_by_entity.values() if (m := _move_pct(s, rules)) is not None]
+    if not moves:
+        return found
+    typical = sorted(abs(m) for m in moves)[len(moves) // 2]
+    kept = []
+    for sig in found:
+        move = _move_pct(series_by_entity[sig.entity], rules)
+        if move is not None and abs(move) >= typical * rules.common_move_outlier_x:
+            sig.evidence["common_move"] = {
+                "items_moving_pct": round(len(found) / n * 100),
+                "typical_move_pct": round(typical, 1),
+            }
+            kept.append(sig)
+    return kept
