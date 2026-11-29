@@ -610,7 +610,7 @@ export function DiscoveryStage({
         {section === "guide" && (
           <>
             {out.context_benchmark?.verdict !== "confirmed" && <ContextBenchmark benchmark={out.context_benchmark} cards={cards} />}
-            <FullGuide out={out} guide={guide} cards={cards} onResolve={() => setSection("gaps")} />
+            <FullGuide out={out} guide={guide} cards={cards} onResolve={() => setSection("gaps")} onOpenIssue={(id) => jumpTo({ id })} />
             {out.context_benchmark?.verdict === "confirmed" && <ContextBenchmark benchmark={out.context_benchmark} cards={cards} />}
           </>
         )}
@@ -725,18 +725,14 @@ export function DiscoveryStage({
               id="rv-issues"
               icon="danger-circle"
               title="Issues that change the numbers"
-              count={issues.filter((q) => q.severity !== "low").length}
+              count={issues.length}
+              tools={cards && <GroupBar gid="g:issues:all" ctx={cards} />}
             >
               <div className="rv-items">
-                {issues
-                  .filter((q) => q.severity !== "low")
-                  .map((q) => (
-                    <IssueRow key={q.title} q={q} ctx={cards} />
-                  ))}
+                {issues.map((q) => (
+                  <IssueRow key={q.title} q={q} ctx={cards} />
+                ))}
               </div>
-              {issues.some((q) => q.severity === "low") && (
-                <p className="stage-helper">{issues.filter((q) => q.severity === "low").length} low issues are in the data guide, under their area.</p>
-              )}
             </Section>
           </div>
         )}

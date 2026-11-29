@@ -296,6 +296,11 @@ def groups(out: dict[str, Any]) -> dict[str, dict[str, Any]]:
             if card_id("issue", q) not in placed
         ],
     )
+    add(
+        "g:issues:all",
+        "Every data issue",
+        [card_id("issue", q) for q in out.get("quality_issues") or []],
+    )
     add("g:views", "Customer semantic views", views)
     add("g:questions", "Questions for the customer", questions)
     all_links = [card_id("link", lk) for lk in out.get("links") or []]

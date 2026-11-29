@@ -185,6 +185,7 @@ export function groupIndex(out: any): Record<string, Group> {
     add(`g:area:${key}`, `${name}: the whole area`, [...t, ...cov, ...iss]);
   }
   add("g:issues:general", "Data quality across areas", issues.map((q) => cardId("issue", q)).filter((i) => !placed.has(i)));
+  add("g:issues:all", "Every data issue", issues.map((q) => cardId("issue", q)));
   add("g:views", "Customer semantic views", views);
   add("g:questions", "Questions for the customer", questions);
   const links: any[] = out.links ?? [];

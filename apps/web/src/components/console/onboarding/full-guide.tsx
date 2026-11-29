@@ -172,6 +172,22 @@ function TaggedLine({ id, label, cards, children }: { id: string; label: string;
   );
 }
 
+/** An issue in the data guide: one line, with where its decision is made. The card is in To resolve. */
+function IssueGlance({ q, ctx, onOpen }: { q: any; ctx?: CardCtx; onOpen?: (id: string) => void }) {
+  const id = cardId("issue", q);
+  const status = ctx?.issueStatus?.[id]?.status ?? "open";
+  const word = status === "open" ? (q.severity === "high" ? "needs a decision" : "open") : (DECISIONS.find((d) => d.value === status)?.label ?? status).toLowerCase();
+  return (
+    <li>
+      <Severity level={q.severity} />
+      <button type="button" onClick={() => onOpen?.(id)} title="Open this issue in To resolve">
+        {readable(q.title)}
+      </button>
+      <small className="rv-muted">{word}</small>
+    </li>
+  );
+}
+
 export function IssueRow({ q, ctx }: { q: any; ctx?: CardCtx }) {
   return (
     <article className={cn("rv-item card-hover", openClass(ctx, "issue", q))}>
@@ -354,7 +370,7 @@ export function ViewJoins({ guide, cards }: { guide: OnboardingGuide | null; car
 
 // ---- the guide ----------------------------------------------------------------------------------
 
-export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: OnboardingGuide | null; cards?: CardCtx; onResolve?: () => void }) {
+export function FullGuide({ out, guide, cards, onResolve, onOpenIssue }: { out: any; guide: OnboardingGuide | null; cards?: CardCtx; onResolve?: () => void; onOpenIssue?: (id: string) => void }) {
   const profiles = useMemo(() => Object.fromEntries((guide?.profile.tables ?? []).map((t) => [t.table, t])), [guide]);
   const views = useMemo(() => guide?.semantic_views ?? [], [guide]);
   const nameOf = useMemo(() => makeNamer(guide?.semantic_views), [guide]);
@@ -628,12 +644,12 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
 
             {s.issues.length > 0 && (
               <div className="rv-block">
-                <Sub title="What to watch for" note={fmt.plural(s.issues.length, "issue")} tools={cards && <GroupBar gid={`g:issues:${s.key}`} ctx={cards} />} />
-                <div className="rv-items">
+                <Sub title="What to watch for" note={fmt.plural(s.issues.length, "issue")} />
+                <ul className="issue-glance">
                   {s.issues.map((q) => (
-                    <IssueRow key={q.title} q={q} ctx={cards} />
+                    <IssueGlance key={q.title} q={q} ctx={cards} onOpen={onOpenIssue} />
                   ))}
-                </div>
+                </ul>
               </div>
             )}
 
@@ -755,12 +771,12 @@ export function FullGuide({ out, guide, cards, onResolve }: { out: any; guide: O
       })}
 
       {general.length > 0 && (
-        <Section id="rv-general" icon="danger-circle" title="Across areas" tools={cards && <GroupBar gid="g:issues:general" ctx={cards} />}>
-          <div className="rv-items">
+        <Section id="rv-general" icon="danger-circle" title="Across areas">
+          <ul className="issue-glance">
             {general.map((q) => (
-              <IssueRow key={q.title} q={q} ctx={cards} />
+              <IssueGlance key={q.title} q={q} ctx={cards} onOpen={onOpenIssue} />
             ))}
-          </div>
+          </ul>
         </Section>
       )}
 

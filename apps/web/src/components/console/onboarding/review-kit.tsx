@@ -216,12 +216,17 @@ export function breakable(name: string): React.ReactNode {
   ));
 }
 
-/** A human name with the technical one under it. */
+/** A table as the engineer knows it: its own name first, where it lives under it, and what the
+ * customer's view calls it only when that is a different name. */
 export function Name({ technical, human, sub }: { technical: string; human?: string; sub?: React.ReactNode }) {
+  const short = shortName(technical);
+  const where = technical.slice(0, technical.length - short.length).replace(/\.$/, "");
+  const alias = human && human.toLowerCase() !== humanName(technical).toLowerCase() ? human : null;
   return (
     <span className="rv-name">
-      <b>{human ?? humanName(technical)}</b>
-      <code>{breakable(technical)}</code>
+      <b className="rv-name-tech">{breakable(short)}</b>
+      {where && <code>{breakable(where)}</code>}
+      {alias && <small className="rv-muted">Called “{alias}” in the customer&apos;s view</small>}
       {sub}
     </span>
   );
