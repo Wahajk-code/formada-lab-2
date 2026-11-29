@@ -1080,3 +1080,33 @@ button.rv-tile { width: 100%; text-align: left; font: inherit; color: inherit; c
 dialog.confirm-dialog { position: fixed; inset: 0; margin: auto; height: fit-content; max-height: calc(100vh - 32px); overflow: auto; }
 /* The slash menu shows every command without scrolling. */
 .mention-picker:has(.slash-name) { max-height: min(420px, 60vh); }
+
+/* ---- the "How to use" window beside the chat box ---- */
+dialog.help-dialog { width: min(780px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
+.help-body { display: grid; gap: 14px; padding: 20px 22px 22px; }
+.help-body header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.help-body h4 { margin: 0; font-size: 18px; }
+.help-body h5 { margin: 6px 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--fd-secondary); }
+.help-lead { margin: 0; color: var(--fd-secondary); font-size: 13.5px; line-height: 1.5; }
+.help-commands { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.help-commands > li { display: grid; gap: 5px; padding: 12px 14px; border: 1px solid var(--fd-border); border-radius: 12px; background: var(--fd-white); }
+.help-commands p { margin: 0; font-size: 14px; line-height: 1.45; }
+.help-commands small { color: var(--fd-secondary); font-size: 12.5px; line-height: 1.45; }
+.help-command-head { display: flex; align-items: center; gap: 10px; }
+.help-command-head code { font-size: 14px; font-weight: 700; color: #4a2e92; }
+.help-tag { padding: 2px 8px; border-radius: 999px; background: var(--fd-surface-alt, #f1f0f6); color: var(--fd-secondary); font-size: 11px; font-weight: 600; }
+.help-tag.is-ai { background: #6f4ec914; color: #4a2e92; }
+.help-try { display: flex; align-items: center; gap: 10px; margin-top: 2px; padding: 7px 8px 7px 11px; border-radius: 9px; background: var(--fd-surface-alt, #f6f5fa); }
+.help-try code { flex: 1; min-width: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.help-example { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--fd-border); border-radius: 12px; }
+.help-example > small { color: var(--fd-secondary); font-size: 12.5px; }
+.help-example ol { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 7px; }
+.help-example li { position: relative; display: grid; gap: 1px; max-width: 86%; padding: 8px 12px; border-radius: 12px; font-size: 13.5px; line-height: 1.45; }
+.help-example li span { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; opacity: .65; }
+.help-example li p { margin: 0; }
+.help-example .help-you { justify-self: end; background: #6f4ec91a; padding-right: 54px; }
+.help-example .help-assistant { justify-self: start; background: var(--fd-surface-alt, #f1f0f6); }
+.help-use { position: absolute; right: 8px; top: 8px; padding: 2px 9px; border: 1px solid #6f4ec955; border-radius: 999px; background: var(--fd-white); color: #4a2e92; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.help-use:hover { background: #6f4ec914; }
+.help-tips { margin: 0; padding-left: 18px; display: grid; gap: 5px; font-size: 13.5px; line-height: 1.45; color: var(--fd-secondary); }
+@media (max-width: 640px) { .help-example li { max-width: 100%; } }

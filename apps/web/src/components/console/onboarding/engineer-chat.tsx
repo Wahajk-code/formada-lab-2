@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { ChatHelp } from "@/components/console/onboarding/chat-help";
 import { ChatTurn } from "@/components/console/onboarding/chat-turn";
 import { ThinkingMark } from "@/components/console/onboarding/thinking-mark";
 import { Icon } from "@/components/ui/icon";
 import type { AssistantTurn } from "@/lib/client-api";
+import type { ChatHelpContent } from "@/lib/chat-help";
 import { CHANGE_WORD, impliedCommand, isChange, looksLikeChange, parseCommand, withoutChangeWord, type ChatCommand, type SlashCommand } from "@/lib/mentions";
 
 export type RerunConfig = {
@@ -54,6 +56,8 @@ type Props = {
   onJump?: (target: { id?: string; source?: string }) => void;
   onAskClient?: (text: string) => Promise<string | null>;
   onSaveNote?: (text: string) => Promise<string | null>;
+  /** A "How to use" window beside the message box: the commands, what they do, and examples. */
+  help?: ChatHelpContent;
 };
 
 /** `note` replaces the chip's hover text (for example "Measured: read-only"). */
@@ -117,12 +121,14 @@ function Chat({
   onJump,
   onAskClient,
   onSaveNote,
+  help,
   draft,
   setDraft,
   expanded,
   onView,
 }: Props & { draft: string; setDraft: (v: string) => void; expanded: boolean; onView: () => void }) {
   const scroll = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const busy = Boolean(pending) || thinking;
   const hasConversation = turns.length > 0 || busy || Boolean(extra);
   const follow = useCallback(() => {
@@ -367,6 +373,7 @@ function Chat({
           )}
           <div className="mention-wrap">
             <textarea
+              ref={input}
               aria-label="Message to the engineering assistant"
               name="message"
               rows={2}
@@ -457,6 +464,20 @@ function Chat({
             )}
           </div>
           <div className="engineer-composer-toolbar">
+            {help && (
+              <ChatHelp
+                help={help}
+                onTry={(text) => {
+                  setDraft(text);
+                  window.setTimeout(() => {
+                    const el = input.current;
+                    if (!el) return;
+                    el.focus();
+                    el.setSelectionRange(el.value.length, el.value.length);
+                  }, 60);
+                }}
+              />
+            )}
             {onMentions && mentionables.length > 0 && (
               <button className="engineer-rerun" type="button" title="Mention a card" onClick={() => { setDraft(`${draft}${draft && !draft.endsWith(" ") ? " " : ""}@`); setPicker({ query: "", start: draft.length + (draft && !draft.endsWith(" ") ? 1 : 0), end: draft.length + (draft && !draft.endsWith(" ") ? 2 : 1), index: 0 }); }}>
                 <span aria-hidden="true">@</span>

@@ -23,6 +23,7 @@ import {
 import { AddJoin, CardBar, CardEditor, ChangeReview, GroupBar, type CardCtx } from "@/components/console/onboarding/card-tools";
 import { ChatJump } from "@/components/console/onboarding/chat-jump";
 import { appendTurns, truncateTurns, useChatTurns } from "@/lib/chat-store";
+import { DISCOVERY_HELP } from "@/lib/chat-help";
 import { contextOf, idsToSend, missingNote, questionWithMentions, type ChatCommand, type SlashCommand } from "@/lib/mentions";
 import { cardId, cardList, groupIndex, type CardSuggestion } from "@/lib/discovery-cards";
 import { ContextBenchmark } from "@/components/console/onboarding/context-benchmark";
@@ -773,6 +774,7 @@ export function DiscoveryStage({
           onChange={change}
           commands={["lock", "unlock", "remove", "check", "diff", "note", "ask"]}
           slash={SLASH}
+          help={DISCOVERY_HELP}
           onJump={jumpTo}
           onAskClient={async (text) => {
             const res = await askClient(workspaceId, "discovery", text.slice(0, 120), text);
