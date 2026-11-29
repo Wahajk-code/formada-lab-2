@@ -12,8 +12,10 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
+import yaml
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select, update
 
@@ -25,7 +27,11 @@ from app.core.settings import get_settings
 from app.domain import discovery_benchmark as benchmark
 from app.domain import discovery_cards as dc
 from app.domain import (
+    mapping_answers,
     mapping_benchmark,
+    mapping_sql,
+    mapping_text,
+    metric_library,
     onboarding_context,
     org_import,
     plan_benchmark,
@@ -967,7 +973,11 @@ async def build_profile(
     min_overlap_pct: float = 90.0,
     on_stage: Callable[..., Awaitable[None]] | None = None,
     parallel: int = 1,
+    read_tables: bool = False,
 ) -> dict[str, Any]:
+    """Profile the warehouse through the customer's semantic views. Base tables are scanned only
+    when `read_tables` is on (rule `read_base_tables`); by default they are not read at all."""
+
     async def say(key: str, detail: str = "") -> None:
         if on_stage:
             await on_stage(key, detail)
@@ -975,14 +985,15 @@ async def build_profile(
     await say("list")
     db = conn.database
     tables: dict[str, ob.TableShape] = {}
-    for r in await _q(wh, conn, ob.tables_sql(db), "tables"):
-        t = ob.TableShape(r["table_schema"].upper(), r["table_name"].upper(), r["table_type"])
-        if ob.in_scope(t.schema, t.name, conn.schemas):
-            tables[t.qualified] = t
-    for r in await _q(wh, conn, ob.columns_sql(db), "columns"):
-        key = f"{r['table_schema'].upper()}.{r['table_name'].upper()}"
-        if key in tables:
-            tables[key].columns.append(ob.Column(r["column_name"].upper(), r["data_type"]))
+    if read_tables:
+        for r in await _q(wh, conn, ob.tables_sql(db), "tables"):
+            t = ob.TableShape(r["table_schema"].upper(), r["table_name"].upper(), r["table_type"])
+            if ob.in_scope(t.schema, t.name, conn.schemas):
+                tables[t.qualified] = t
+        for r in await _q(wh, conn, ob.columns_sql(db), "columns"):
+            key = f"{r['table_schema'].upper()}.{r['table_name'].upper()}"
+            if key in tables:
+                tables[key].columns.append(ob.Column(r["column_name"].upper(), r["data_type"]))
     shapes = [t for t in tables.values() if t.columns]
 
     await say("tables")
@@ -1058,7 +1069,11 @@ async def build_profile(
         await say("views", detail)
 
     measured_views = await _measure_views(wh, conn, semantic_views, where, parallel)
-    key_overlaps = await _key_overlaps(wh, conn, semantic_views, time_profile, parallel)
+    if time_profile is None:
+        time_profile = await _view_time_profile(wh, conn, semantic_views)
+    key_overlaps = await _key_overlaps(
+        wh, conn, semantic_views, time_profile if read_tables else None, parallel
+    )
     await say("joins")
     comments = await _comments(wh, conn, tables)
     joins = await _test_joins(wh, conn, profile_tables, keys, join_budget, min_overlap_pct)
@@ -1077,6 +1092,46 @@ async def build_profile(
         "time_profile": time_profile,
         "privacy": "shape only: names, types, counts, ratios, date ranges, categorical codes; "
         "no rows, no amounts, no free-text values",
+    }
+
+
+async def _view_time_profile(
+    wh: WarehouseClient, conn: ConnectionConfig, views: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """How the main fact behaves over time (rows and entities per date, cadence, breaks), read
+    through its semantic view. Best effort: a view that cannot answer leaves no profile."""
+    pick = semantic.pick_time_fact(views)
+    if pick is None:
+        return None
+    since = (date.today() - timedelta(days=420)).isoformat()
+    try:
+        raw = await _q(
+            wh, conn, semantic.time_profile_sql(conn.database, pick, since), "time:view", 2000,
+            timeout_s=600,
+        )  # fmt: skip
+    except Exception as exc:
+        log.info("time_profile.view_unavailable", error=str(exc)[:160])
+        return None
+    entity_cols = list(pick["entities"])
+    by_date = [
+        {"date": str(r["d"])[:10], "rows": int(r["n_rows"]),
+         **{entity_cols[i]: int(r.get(f"e_{i}") or 0) for i in range(len(entity_cols))}}
+        for r in raw
+    ]  # fmt: skip
+    if len(by_date) < 2:
+        return None
+    dates = [date.fromisoformat(str(d["date"])) for d in by_date]
+    return {
+        "table": f"{pick['view']}.{pick['table']}",
+        "date_column": pick["date"],
+        "entity_columns": entity_cols,
+        "item_columns": [{"name": pick["item"], "family": "text"}],
+        "cadence": ob.cadence(dates),
+        "by_date": by_date,
+        "row_breaks": ob.breaks(by_date, "rows"),
+        "columns_filled_late": [],
+        "category_mix_changes": [],
+        "read_through": "semantic view",
     }
 
 
@@ -1304,6 +1359,7 @@ async def start_discovery(
                 rules.discovery_join_min_overlap_pct,
                 on_stage=say,
                 parallel=rules.discovery_parallel_queries,
+                read_tables=bool(rules.read_base_tables),
             )
         await say("guide")
         payload = {
@@ -1350,6 +1406,13 @@ async def start_mapping(
         archetypes = await _archetypes()
         # The team's reviewed links, not only the ones the views declare.
         profile = dc.effective_profile(discovery.input["profile"], discovery.output or {})
+        rules_now = await _rules(tenant_id)
+        profile = {
+            **profile,
+            "view_categories": await _view_categories(
+                wh, conn, profile, rules_now.discovery_parallel_queries
+            ),
+        }
         payload = {
             "today": date.today().isoformat(),
             "dialect": "Snowflake",
@@ -1361,6 +1424,7 @@ async def start_mapping(
                 discovery.output or {}, (discovery.checks or {}).get("probes")
             ),
             "team_notes": [n for n in (ob.own_notes(discovery.notes), notes) if n],
+            "questions_answered_in_mapping": await _mapping_answers_so_far(tenant_id),
         }
         fake = MappingOut(archetypes=[])
         say = _stager(tenant_id, step_id, MAPPING_STAGES)
@@ -1384,14 +1448,60 @@ async def start_mapping(
                 data["archetypes"] += [
                     p for p in again.model_dump()["archetypes"] if p["archetype"] in left_out
                 ]
+        data = mapping_sql.normalise(data)
         await say("check")
         checks = await check_mapping(wh, conn, tenant_id, data, profile, archetypes)
         data, checks = await _repair_mapping(
             wh, conn, tenant_id, step_id, payload, archetypes, profile, data, checks, fake
         )
-        await _finish(tenant_id, step_id, data, checks)
+        await _finish(
+            tenant_id, step_id, mapping_text.settle_status(mapping_text.clean(data), checks), checks
+        )
 
     return await _start(actor, tenant_id, "mapping", notes, work)
+
+
+async def _view_categories(
+    wh: WarehouseClient, conn: ConnectionConfig, profile: dict[str, Any], parallel: int
+) -> list[dict[str, Any]]:
+    """The codes the customer uses in the code-list fields of their views (channel, location type,
+    status...), by how much of the measure each carries. A field that cannot be read is left out."""
+    picks = semantic.category_picks(profile.get("semantic_views") or [])
+
+    async def one(pick: dict[str, str]) -> dict[str, Any] | None:
+        try:
+            sql = semantic.view_category_sql(conn.database, pick)
+            rows = await _q(wh, conn, sql, f"codes:{pick['column']}", 25, timeout_s=180)
+        except Exception as exc:
+            log.info("mapping.codes_skipped", column=pick["column"], error=str(exc)[:160])
+            return None
+        values = [
+            {"value": r["value"], "amount": float(r["amount"] or 0)} for r in rows if r["value"]
+        ]
+        return {**pick, "values": values} if values else None
+
+    out: list[dict[str, Any]] = []
+    for i in range(0, len(picks), max(1, parallel)):
+        batch = picks[i : i + max(1, parallel)]
+        out += [r for r in await asyncio.gather(*(one(p) for p in batch)) if r is not None]
+    return out
+
+
+async def _mapping_answers_so_far(tenant_id: uuid.UUID) -> list[dict[str, Any]]:
+    """What the team already answered on the newest mapping proposal, so a new run applies it."""
+    async with tenant_tx("service", tenant_id) as s:
+        row = await s.scalar(
+            select(OnboardingStep)
+            .where(OnboardingStep.step == "mapping")
+            .order_by(OnboardingStep.created_at.desc())
+            .limit(1)
+        )
+    if row is None or not row.output:
+        return []
+    return [
+        {"shape": a["archetype"], "question": a["question"], "answer": a["answer"]}
+        for a in mapping_answers.answered(row.output)
+    ]
 
 
 async def _repair_mapping(
@@ -1424,7 +1534,9 @@ async def _repair_mapping(
     if again is None:
         return data, checks
     fixed = {
-        p["archetype"]: p for p in again.model_dump()["archetypes"] if p["archetype"] in failing
+        p["archetype"]: p
+        for p in mapping_sql.normalise(again.model_dump())["archetypes"]
+        if p["archetype"] in failing
     }
     if not fixed:
         return data, checks
@@ -1461,12 +1573,25 @@ async def measure_mapping(
         for f in fields
         if f in ob.ENUM_FIELDS
     }
+    names_under_other: dict[str, list[dict[str, Any]]] = {}
+    for f, mix in mixes.items():
+        ctx = ob.ENUM_CONTEXT.get(f)
+        if ctx in fields and ob.other_share(mix) > rules.mapping_other_max_pct:
+            names_under_other[f] = await _q(
+                wh, conn, ob.names_under_sql(sql, f, ctx), f"names:{name}", 25
+            )
+    misfiled: list[dict[str, Any]] = []
+    if "location_kind" in mixes and "location_name" in fields:
+        misfiled = await _q(wh, conn, ob.warehouse_named_stores_sql(sql), f"misfiled:{name}", 15)
     quantities = [f for f in fields if ob.QUANTITY_HINT.search(f)]
     neg_row: dict[str, Any] = {}
     if quantities:
         neg_row = (await _q(wh, conn, ob.negatives_sql(sql, quantities), f"neg:{name}", 1))[0]
     negatives = {f: int(neg_row.get(f"neg_{i}") or 0) for i, f in enumerate(quantities)}
-    live, fills = ob.judge_mapping_test(name, fields, test, mixes, negatives, expected_null)
+    live, fills = ob.judge_mapping_test(
+        name, fields, test, mixes, negatives, expected_null,
+        rules.mapping_other_max_pct, names_under_other, misfiled,
+    )  # fmt: skip
     report.errors += live.errors
     report.warnings += live.warnings
     grain_entry: dict[str, Any] = {}
@@ -1523,7 +1648,10 @@ def _lab_measure(
 async def check_mapping(
     wh: WarehouseClient, conn: ConnectionConfig, tenant_id: uuid.UUID, data: dict[str, Any],
     profile: dict[str, Any], archetypes: list[dict[str, Any]],
+    others: tuple[dict[str, Any], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:  # fmt: skip
+    """`others` = (the whole mapping, the earlier results): given when only some shapes are asked of
+    the warehouse again, so the item codes of those shapes are still compared with sales."""
     rules = await _rules(tenant_id)
     fields_of = {a["archetype"]: [f["field"] for f in a["fields"]] for a in archetypes}
     results: dict[str, Any] = {}
@@ -1534,7 +1662,9 @@ async def check_mapping(
             results[name] = {"ok": False, "errors": [f"unknown archetype {name}"], "warnings": []}
             continue
         fields = fields_of[name]
-        report = ob.check_mapping_sql(name, fields, p, conn.database, profile)
+        report = ob.check_mapping_sql(
+            name, fields, p, conn.database, profile, views_only=not rules.read_base_tables
+        )
         entry: dict[str, Any] = {}
         if p["status"] != "unmappable" and report.ok:
             sql = p["source_sql"].strip().rstrip(";")
@@ -1551,7 +1681,12 @@ async def check_mapping(
             except Exception as exc:  # the warehouse rejected the SQL: show its message
                 report.errors.append(f"{name}: the warehouse refused the SQL: {str(exc)[:400]}")
         results[name] = {**report.as_dict(), **entry}
-    await _cross_check_skus(wh, conn, rules, data, results)
+    if others:
+        whole, earlier = others
+        merged = {**earlier, **results}
+        await _cross_check_skus(wh, conn, rules, whole, merged, only=set(results))
+    else:
+        await _cross_check_skus(wh, conn, rules, data, results)
     answered = {p["archetype"] for p in data.get("archetypes", [])}
     left_out = sorted(set(fields_of) - answered)
     errors = [f"{name}: the agent gave no answer for this data shape" for name in left_out]
@@ -1560,30 +1695,55 @@ async def check_mapping(
 
 async def _cross_check_skus(
     wh: WarehouseClient, conn: ConnectionConfig, rules: Any, data: dict[str, Any],
-    results: dict[str, Any],
+    results: dict[str, Any], only: set[str] | None = None,
 ) -> None:  # fmt: skip
-    """Stock and purchase mappings must use the same item codes as sales (changes `results`)."""
+    """Stock and purchase mappings must use the same item codes as sales (changes `results`).
+    With `only`, just those shapes (all of them when sales itself is among them)."""
     props = {p["archetype"]: p for p in data.get("archetypes", [])}
     sales = props.get("sales_line")
     if not sales or not (results.get("sales_line") or {}).get("ok") or not sales["source_sql"]:
         return
-    sales_codes = ob.sku_codes_sql(sales["source_sql"].strip().rstrip(";"), "sales_line")
-    for shape in ("inventory_position", "purchase_order_line"):
+    sales_codes = ob.sku_codes_sql(
+        sales["source_sql"].strip().rstrip(";"), "sales_line", weight="units_sold"
+    )
+    shapes: tuple[str, ...] = ("inventory_position", "purchase_order_line", "inventory_snapshot")
+    if only is not None and "sales_line" not in only:
+        shapes = tuple(s for s in shapes if s in only)
+    for shape in shapes:
         p, r = props.get(shape), results.get(shape)
         if not p or not r or not r.get("ok") or not p["source_sql"]:
             continue
         try:
             other = ob.sku_codes_sql(p["source_sql"].strip().rstrip(";"), shape)
-            row = (await _q(wh, conn, ob.sku_overlap_sql(sales_codes, other), f"sku:{shape}", 1,
+            overlap_sql = ob.sku_overlap_sql(sales_codes, other, weighted=True)
+            row = (await _q(wh, conn, overlap_sql, f"sku:{shape}", 1,
                             timeout_s=rules.query_timeout_seconds))[0]  # fmt: skip
-        except Exception as exc:  # a refused query is reported by the other checks
+        except Exception as exc:  # say so: a check that did not run is not a check that passed
             log.info("mapping.sku_check_skipped", shape=shape, error=str(exc)[:160])
+            r["warnings"] = [
+                *r.get("warnings", []),
+                f"{shape}: the check that this shape uses the sales item codes could not run "
+                f"({str(exc)[:120]})",
+            ]
             continue
         report, entry = ob.judge_sku_overlap(shape, row, rules.mapping_sku_overlap_min_pct)
         r["sku_overlap"] = entry
         if report.errors:
             r["errors"] = [*r.get("errors", []), *report.errors]
             r["ok"] = False
+
+
+def merge_mapping_checks(
+    before: dict[str, Any], fresh: dict[str, Any], data: dict[str, Any]
+) -> dict[str, Any]:
+    """The checks of a mapping when only some shapes were asked of the warehouse again: the fresh
+    results over the earlier ones. A shape left out of `fresh` on purpose is not "unanswered": only
+    shapes the whole mapping really lacks are."""
+    per = {**before["archetypes"], **fresh["archetypes"]}
+    answered = {str(a["archetype"]) for a in data.get("archetypes", [])}
+    errors = [e for e in fresh.get("errors", []) if e.split(":", 1)[0] not in answered]
+    shape_errors = [e for r in per.values() for e in r.get("errors", [])]
+    return {**before, "archetypes": per, "errors": errors, "ok": not errors and not shape_errors}
 
 
 async def recheck_mapping(
@@ -1608,10 +1768,17 @@ async def recheck_mapping(
         ],
         "locked": sorted(set(base.output.get("locked", [])) | set(edited)),
     }  # fmt: skip
-    checks = await check_mapping(
-        warehouse or _warehouse(), conn, tenant_id, data, discovery.input["profile"],
-        await _archetypes(),
+    before = base.checks or {}
+    # Only the shapes the team changed go back to the warehouse (a full check takes minutes); the
+    # others keep their last result. Nothing changed, or no earlier result: check them all.
+    only = {**data, "archetypes": [a for a in data["archetypes"] if a["archetype"] in edited]}
+    partial = bool(edited) and bool(before.get("archetypes"))
+    fresh = await check_mapping(
+        warehouse or _warehouse(), conn, tenant_id, only if partial else data,
+        discovery.input["profile"], await _archetypes(),
+        (data, before.get("archetypes") or {}) if partial else None,
     )  # fmt: skip
+    checks = merge_mapping_checks(before, fresh, data) if partial else fresh
     async with tenant_tx("service", tenant_id) as s:
         row = OnboardingStep(
             tenant_id=tenant_id, step="mapping", status="running", created_by=actor,
@@ -1760,6 +1927,31 @@ async def _apply_org(tenant_id: uuid.UUID, out: dict[str, Any]) -> dict[str, Any
 # ---------------------------------------------------------------------------------------------
 
 
+def _catalog_template_keys() -> set[str]:
+    """The templates of the catalog now. One the catalog dropped can linger in the database."""
+    root = Path(get_settings().catalog_dir) / "sql_templates"
+    return {str(yaml.safe_load(f.read_text(encoding="utf-8"))["key"]) for f in root.glob("*.yaml")}
+
+
+async def _blocked_templates(tenant_id: uuid.UUID) -> dict[str, list[str]]:
+    """Templates that read a field the approved mapping measured as empty: they would only ever
+    return nothing, so they are not offered (the metric library says why)."""
+    try:
+        step = await _latest(tenant_id, "mapping", approved=True)
+    except Conflict:
+        return {}
+    per = (step.checks or {}).get("archetypes") or {}
+    measured = {
+        a: ({f["field"]: f["fill_pct"] for f in c["fills"]} if c.get("fills") else None)
+        for a, c in per.items()
+    }
+    library: dict[str, list[dict[str, Any]]] = {}
+    for f in sorted((Path(get_settings().catalog_dir) / "metric_library").glob("*.yaml")):
+        doc = yaml.safe_load(f.read_text(encoding="utf-8"))
+        library[doc["archetype"]] = list(doc["metrics"])
+    return metric_library.blocked_templates(library, measured)
+
+
 async def _feedable_templates(
     tenant_id: uuid.UUID,
 ) -> tuple[list[SqlTemplate | CustomTemplate], dict[str, Any]]:
@@ -1785,7 +1977,15 @@ async def _feedable_templates(
         if c.key not in newest or c.version > newest[c.key].version:
             newest[c.key] = c
     pool: list[SqlTemplate | CustomTemplate] = [*templates, *newest.values()]
-    usable = [t for t in pool if set(t.aliases.values()) <= set(maps)]
+    blocked = await _blocked_templates(tenant_id)
+    in_catalog = _catalog_template_keys()
+    usable = [
+        t
+        for t in pool
+        if set(t.aliases.values()) <= set(maps)
+        and t.key not in blocked
+        and (isinstance(t, CustomTemplate) or t.key in in_catalog)
+    ]
     return usable, maps
 
 
@@ -1907,6 +2107,11 @@ async def start_metrics(
             _set_numbers(plan, infos, latest_values, result)
             result.errors += plan_benchmark.implausible_levels(plan)
             result.errors += plan_benchmark.coverage_errors(plan, seen_roles, by_area)
+            level_errors, cap_warnings = plan_benchmark.level_checks(
+                plan, shapes, rules.query_row_cap, rules.max_level_spread
+            )
+            result.errors += level_errors
+            result.warnings += cap_warnings
             return result
 
         report = judge(data)

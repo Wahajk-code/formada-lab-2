@@ -82,7 +82,6 @@ export function MetricLibrary({ state, step, editable }: { state: OnboardingStat
         </span>
         <div>
           <h3>Metric library</h3>
-          <p>What this customer&apos;s data can measure. Add or remove metrics, or build one just for this workspace.</p>
         </div>
       </div>
 

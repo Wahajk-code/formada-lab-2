@@ -105,8 +105,10 @@ export function TrialPanel({
   const cost = run.calls.reduce((s, c) => s + (c.cost_usd ?? 0), 0);
   const roles = [...new Set(run.steps.map((s) => s.role).filter((r) => r !== "tenant"))];
   const stepsOk = run.steps.filter((s) => s.status === "ok").length;
-  const roleOk = (r: string) => run.steps.filter((s) => s.role === r).every((s) => s.status === "ok");
-  const passed = roles.filter(roleOk).length;
+  const roleFailed = (r: string) => run.steps.some((s) => s.role === r && s.status === "failed");
+  const failedRoles = roles.filter(roleFailed).length;
+  const passed = roles.length - failedRoles;
+  const quietRoles = roles.filter((r) => !roleFailed(r) && run.steps.some((s) => s.role === r && s.status === "skipped")).length;
   const succeeded = run.run.status === "succeeded";
   const title = live
     ? "The run is working"
@@ -126,8 +128,8 @@ export function TrialPanel({
   return (
     <>
       <div className="stage-stats">
-        <Stat label="Roles passed" value={`${passed}/${roles.length || roleCount}`} icon="network" foot="Roles that ran without a failed step" />
-        <Stat label="Steps passed" value={`${stepsOk}/${run.steps.length}`} icon="activity" foot="Across every role and the workspace" />
+        <Stat label="Roles without a failure" value={`${passed}/${roles.length || roleCount}`} icon="network" foot={quietRoles ? `${quietRoles} had nothing to report this week (not a failure)` : "Roles that ran without a failed step"} />
+        <Stat label="Steps done" value={`${stepsOk}/${run.steps.length - run.steps.filter((s) => s.status === "skipped").length}`} icon="activity" foot="Steps that had work to do; skipped steps are not counted" />
         <Stat label="Insights generated" value={String(run.cards.length)} icon="sparkles" foot={`${run.signals.length} problems found · AI US$${cost.toFixed(4)}`} />
       </div>
       <section className="stage-panel stage-content-panel">
@@ -156,7 +158,7 @@ export function TrialPanel({
                     <strong>{r}</strong>
                     <small>{cardsByRole(r) ? `${cardsByRole(r)} card${cardsByRole(r) === 1 ? "" : "s"}` : "No cards this run"}</small>
                   </span>
-                  <span className={`stage-badge ${roleOk(r) ? "positive" : "attention"}`}>{roleOk(r) ? "Passed" : "Step failed"}</span>
+                  <span className={`stage-badge ${!roleFailed(r) ? "positive" : "attention"}`}>{!roleFailed(r) ? "Passed" : "Step failed"}</span>
                 </div>
               ))}
             </div>

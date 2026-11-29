@@ -940,6 +940,22 @@ async def onboarding_answer_question(
     )
 
 
+class MappingAnswerIn(BaseModel):
+    archetype: str = Field(min_length=1, max_length=80)
+    question: str = Field(min_length=1, max_length=600)
+    answer: str | None = Field(default=None, max_length=2000)
+
+
+@router.post("/workspaces/{tenant_id}/onboarding/mapping/{step_id}/questions/answer")
+async def onboarding_answer_mapping_question(
+    tenant_id: uuid.UUID, step_id: uuid.UUID, body: MappingAnswerIn, staff: ConfigWriter
+) -> dict[str, Any]:
+    """Answer a question of a mapping ourselves, on the client's behalf (or reopen it)."""
+    return await onboarding_items.answer_mapping_question(
+        staff.actor, tenant_id, step_id, body.archetype, body.question, body.answer
+    )
+
+
 @router.post("/workspaces/{tenant_id}/onboarding/discovery/{step_id}/issues/status")
 async def onboarding_issue_status(
     tenant_id: uuid.UUID, step_id: uuid.UUID, body: IssueStatusIn, staff: ConfigWriter
@@ -993,7 +1009,8 @@ async def onboarding_connection(
 class AssistantIn(BaseModel):
     step: Literal["connect", "discovery", "mapping", "org", "metrics", "rules", "trial"]
     question: str = Field(max_length=2000)
-    history: list[dict[str, Any]] = Field(default=[], max_length=20)
+    # The whole conversation of the workspace is kept and sent; only the latest turns are read.
+    history: list[dict[str, Any]] = Field(default=[], max_length=400)
     cards: list[str] = Field(default=[], max_length=8)  # cards, facts (f:) or mapping links (m:)
 
 
@@ -1040,7 +1057,7 @@ async def onboarding_assistant(
     tenant_id: uuid.UUID, body: AssistantIn, staff: CurrentStaff
 ) -> dict[str, Any]:
     """Ask the AI about this workspace (team context)."""
-    history = [assistant.Turn(**t) for t in body.history]
+    history = [assistant.Turn(**t) for t in body.history[-20:]]
     return await assistant.team_ask(tenant_id, body.step, body.question, history, body.cards)
 
 

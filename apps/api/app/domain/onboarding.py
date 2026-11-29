@@ -657,8 +657,10 @@ def check_mapping_sql(
     proposal: dict[str, Any],
     database: str,
     profile: dict[str, Any],
+    views_only: bool = False,
 ) -> CheckReport:
-    """Static checks before the SQL touches the warehouse."""
+    """Static checks before the SQL touches the warehouse. With `views_only` a source that names a
+    table instead of reading a semantic view is refused (the rule, ADR 0033 and 0038)."""
     report = CheckReport()
     sql = (proposal.get("source_sql") or "").strip().rstrip(";")
     if proposal.get("status") == "unmappable":
@@ -670,7 +672,12 @@ def check_mapping_sql(
         report.errors.append(f"{archetype}: source_sql must be one read-only SELECT")
     cols = known_columns(profile)
     for db, schema, table in referenced_tables(semantic.strip_views(sql)):
-        if db != database.upper():
+        if views_only:
+            report.errors.append(
+                f"{archetype}: reads {schema}.{table} directly. Only the customer's semantic views "
+                "are read: write the source as one select over semantic_view(...)."
+            )
+        elif db != database.upper():
             report.errors.append(f"{archetype}: {db}.{schema}.{table} is outside {database}")
         elif f"{schema}.{table}" not in cols:
             report.errors.append(f"{archetype}: {schema}.{table} is not in the warehouse")
@@ -883,7 +890,44 @@ def check_filter_values(archetype: str, sql: str, profile: dict[str, Any]) -> Ch
 # Categorical archetype fields whose values must come from a fixed set.
 ENUM_FIELDS: dict[str, tuple[str, ...]] = {
     "location_kind": ("store", "warehouse", "non_sellable", "other"),
+    "channel": ("store", "ecommerce"),
 }
+# The field whose values explain a categorical field: what sits under the catch-all group.
+ENUM_CONTEXT: dict[str, str] = {"location_kind": "location_name"}
+
+
+def other_share(mix: Sequence[dict[str, Any]]) -> float:
+    """The share of rows a categorical field leaves in its catch-all group, in percent."""
+    total = sum(int(m["n"]) for m in mix)
+    return pct(sum(int(m["n"]) for m in mix if m["value"] == "other"), total) if total else 0.0
+
+
+# Words in a location's name that say it is a warehouse, a fulfilment centre or a 3PL, not a shop.
+WAREHOUSE_WORDS = ("3pl", "e-comm", "ecomm", "b2c", "b2b", "distribution", "warehouse", "fulfil")
+
+
+def warehouse_named_stores_sql(
+    source_sql: str, kind: str = "location_kind", name: str = "location_name"
+) -> str:
+    """Locations filed as stores whose own name says warehouse (the type column is not enough)."""
+    k, n = check_ident(kind), check_ident(name)
+    words = " or ".join(f"lower({n}) like '%{w}%'" for w in WAREHOUSE_WORDS)
+    return (
+        f"select {n} as name, count(*) as n from ({source_sql.strip().rstrip(';')}) as m "
+        f"where {k} = 'store' and ({words}) group by 1 order by 2 desc limit 15"
+    )
+
+
+def names_under_sql(source_sql: str, column: str, context: str, value: str = "other") -> str:
+    """The most common names under one group of a categorical field, to show what a rule missed."""
+    col, ctx = check_ident(column), check_ident(context)
+    lit = value.replace("'", "''")
+    return (
+        f"select {ctx} as name, count(*) as n from ({source_sql.strip().rstrip(';')}) as m "
+        f"where {col} = '{lit}' group by 1 order by 2 desc limit 25"
+    )
+
+
 QUANTITY_HINT = re.compile(r"(_units|_value|qty_)", re.IGNORECASE)
 
 
@@ -894,6 +938,9 @@ def judge_mapping_test(
     mixes: dict[str, list[dict[str, Any]]],
     negatives: dict[str, int],
     expected_null: set[str],
+    other_max_pct: float = 100.0,
+    names_under_other: dict[str, list[dict[str, Any]]] | None = None,
+    stores_named_warehouse: list[dict[str, Any]] | None = None,
 ) -> tuple[CheckReport, list[dict[str, Any]]]:
     """Turn the live test of a mapping into errors, warnings and a per-field fill table."""
     report = CheckReport()
@@ -908,9 +955,28 @@ def judge_mapping_test(
             report.warnings.append(f"{archetype}.{f} is always empty")
     for f, allowed in ENUM_FIELDS.items():
         if f in mixes:
-            bad = [m["value"] for m in mixes[f] if m["value"] not in allowed]
+            bad = [
+                m["value"] for m in mixes[f] if m["value"] is not None and m["value"] not in allowed
+            ]
             if bad:
                 report.errors.append(f"{archetype}.{f} has values outside {allowed}: {bad[:5]}")
+            share = other_share(mixes[f]) if "other" in allowed else 0.0
+            if share > other_max_pct:
+                seen = ", ".join(
+                    f"{n['name']} ({int(n['n'])})"
+                    for n in (names_under_other or {}).get(f, [])[:12]
+                )
+                report.errors.append(
+                    f"{archetype}.{f} is 'other' on {share:.0f}% of rows, so the rule recognises "
+                    f"almost nothing{': names left in other: ' + seen if seen else ''}"
+                )
+    if stores_named_warehouse:
+        seen = ", ".join(f"{r['name']} ({int(r['n'])})" for r in stores_named_warehouse[:10])
+        report.errors.append(
+            f"{archetype}.location_kind files locations as stores although their names say "
+            f"warehouse or fulfilment centre: {seen}. A name that says warehouse, 3PL or "
+            "e-commerce outranks the location type column."
+        )
     for f, count in negatives.items():
         if count:
             report.warnings.append(f"{archetype}.{f} is negative on {count} rows")
@@ -1137,24 +1203,43 @@ SKU_WINDOW: dict[str, tuple[str, int]] = {  # shape -> (date field, days of hist
     "sales_line": ("sale_date", 90),
     "inventory_position": ("snapshot_date", 30),
     "purchase_order_line": ("ordered_at", 365),
+    "inventory_snapshot": ("snapshot_date", 30),
 }
+# The field that carries the item code when it is not called sku (the stock-by-location shape's
+# item_id must be the SKU too, or its stock cannot be matched to sales or purchases).
+SKU_FIELD: dict[str, str] = {"inventory_snapshot": "item_id"}
 
 
-def sku_codes_sql(source_sql: str, shape: str) -> str:
-    """The distinct item codes of one mapping over its recent window (upper-cased, trimmed)."""
+def sku_codes_sql(source_sql: str, shape: str, weight: str | None = None) -> str:
+    """The item codes of one mapping over its recent window (upper-cased, trimmed). With a weight
+    field, each code carries the volume it sold, so coverage can be judged by volume."""
     date_field, days = SKU_WINDOW[shape]
     check_ident(date_field)
+    field = check_ident(SKU_FIELD.get(shape, "sku"))
+    window = f"{field} is not null and {date_field} >= dateadd('day', -{int(days)}, current_date())"
+    if weight:
+        w = check_ident(weight)
+        return (
+            f"select upper(trim({field}::varchar)) as sku, sum(abs({w})) as w from ({source_sql}) "
+            f"where {window} group by 1"
+        )
     return (
-        f"select distinct upper(trim(sku::varchar)) as sku from ({source_sql}) "
-        f"where sku is not null and {date_field} >= dateadd('day', -{int(days)}, current_date())"
+        f"select distinct upper(trim({field}::varchar)) as sku from ({source_sql}) where {window}"
     )
 
 
-def sku_overlap_sql(sales_codes: str, other_codes: str) -> str:
-    return (
+def sku_overlap_sql(sales_codes: str, other_codes: str, weighted: bool = False) -> str:
+    base = (
         f"with a as ({sales_codes}), b as ({other_codes}) "
         "select (select count(*) from a) as sold, (select count(*) from b) as other, "
         "(select count(*) from a join b using (sku)) as shared"
+    )
+    if not weighted:
+        return base
+    return (
+        base
+        + ", (select sum(w) from a) as sold_w"
+        + ", (select sum(a.w) from a join b using (sku)) as shared_w"
     )
 
 
@@ -1164,13 +1249,29 @@ def judge_sku_overlap(
     """Refuse a mapping whose item codes mostly differ from the sales mapping's."""
     report = CheckReport()
     sold, shared = int(row.get("sold") or 0), int(row.get("shared") or 0)
-    entry = {"sold_codes": sold, "shared_codes": shared, "pct_of_sold": pct(shared, sold)}
-    if sold and entry["pct_of_sold"] < min_pct:
+    entry: dict[str, Any] = {
+        "sold_codes": sold,
+        "shared_codes": shared,
+        "pct_of_sold": pct(shared, sold),
+    }
+    sold_w, shared_w = float(row.get("sold_w") or 0), float(row.get("shared_w") or 0)
+    # Judge by the volume the shared items carry when it is known: a shape can miss many slow items
+    # and still cover almost all of what sells. Only codes of another system cover little of both.
+    judged = pct(shared_w, sold_w) if sold_w else entry["pct_of_sold"]
+    if sold_w:
+        entry["pct_of_volume"] = judged
+    if sold and judged < min_pct:
+        what = (
+            f"the items found in this mapping carry only {judged:g}% of what sold recently "
+            f"({entry['pct_of_sold']:g}% of the item codes)"
+            if sold_w
+            else f"only {entry['pct_of_sold']:g}% of the item codes sold recently appear in this "
+            f"mapping's sku ({shared} of {sold})"
+        )
         report.errors.append(
-            f"{shape}: only {entry['pct_of_sold']:g}% of the item codes sold recently appear in "
-            f"this mapping's sku ({shared} of {sold}). The two use different item codes, so no "
-            "metric can join stock or purchases to sales. Map sku from a field that matches the "
-            "sales sku (a semantic view may expose it)."
+            f"{shape}: {what}. The two use different item codes, so no metric can join stock or "
+            "purchases to sales. Map sku from a field that matches the sales sku (a semantic view "
+            "may expose it)."
         )
     return report, entry
 

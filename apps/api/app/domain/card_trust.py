@@ -71,6 +71,11 @@ def note_codes(evidence: dict[str, Any], rules: RulesConfig) -> list[dict[str, A
     return found
 
 
+def doubtful(evidence: dict[str, Any], rules: RulesConfig) -> bool:
+    """True when the number itself is hard to believe (not merely based on a short history)."""
+    return any(n["code"] != "history" for n in note_codes(evidence, rules))
+
+
 def data_notes(evidence: dict[str, Any], rules: RulesConfig) -> list[str]:
     """Plain English sentences saying why this number should be confirmed at the source."""
     return [format_note(n["code"], n["values"]) for n in note_codes(evidence, rules)]

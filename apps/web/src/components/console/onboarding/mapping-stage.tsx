@@ -4,12 +4,13 @@
 import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState, useTransition } from "react";
 
-import { askWorkspaceAI, confirmMappingLink, editProposalItem, reviseProposalItem, unlockProposalItem } from "@/app/console-actions";
+import { answerMappingQuestion, askWorkspaceAI, confirmMappingLink, editProposalItem, reviseProposalItem, unlockProposalItem } from "@/app/console-actions";
 import { ChatJump } from "@/components/console/onboarding/chat-jump";
 import { ContextBenchmark } from "@/components/console/onboarding/context-benchmark";
 import { EngineerChat } from "@/components/console/onboarding/engineer-chat";
 import { WORDS } from "@/components/console/onboarding/mapping-guide";
-import { breakable, FactBar, fmt, Fold, humanDates, humanName, Lines, Section, shortName, Status, Sub, type Tone } from "@/components/console/onboarding/review-kit";
+import { answeredQuestions } from "@/components/console/onboarding/saved-notes";
+import { breakable, FactBar, fmt, Fold, humanDates, humanName, Lines, readable, Section, shortName, Status, Sub, type Tone } from "@/components/console/onboarding/review-kit";
 import { Icon } from "@/components/ui/icon";
 import { appendTurns, truncateTurns, useChatTurns } from "@/lib/chat-store";
 import { contextOf, idsToSend, missingNote, questionWithMentions, type ChatCommand } from "@/lib/mentions";
@@ -26,7 +27,10 @@ import { cn } from "@/lib/utils";
 
 type Filter = "All" | "Needs review" | "Confirmed";
 const FILTERS: Filter[] = ["All", "Needs review", "Confirmed"];
-type Link = { a: any; check: any; ok: boolean; confirmed: boolean; unmappable: boolean; labOnly: boolean };
+type Link = { a: any; check: any; ok: boolean; confirmed: boolean; unmappable: boolean; labOnly: boolean; open: number };
+
+/** A field whose column exists but holds nothing: it is not a source, whatever the mapper wrote. */
+const emptyIn = (f: any, fills: Record<string, number>) => Boolean(f.source_columns?.length) && fills[f.field] === 0;
 
 /** Their tables behind one link, the one that feeds most fields first. */
 function sources(a: any): string[] {
@@ -48,7 +52,7 @@ function status(l: Link): { tone: Tone; word: string } {
   if (l.unmappable) return { tone: "missing", word: "Not in their data" };
   if (!l.ok) return { tone: "fail", word: "Fails the check" };
   if (l.confirmed) return { tone: "ready", word: "Confirmed" };
-  if (l.a.status === "partial" || (l.a.questions ?? []).length) return { tone: "decide", word: "Needs a decision" };
+  if (l.a.status === "partial" || l.open > 0) return { tone: "decide", word: "Needs a decision" };
   return { tone: "partial", word: "Ready to confirm" };
 }
 
@@ -59,6 +63,68 @@ const CONF: Record<string, Tone> = { high: "ready", medium: "partial", low: "fai
 const repairInstruction = (errors: string[]) =>
   `The check on this link failed with: ${errors.slice(0, 4).join(" | ")}. Fix only what these errors point to. Keep every field and rule that already passes, and change nothing else.`;
 
+/** Check notes that are not already said in the field table: the low-confidence ones are, with their reason. */
+const notesOf = (check: any): string[] => ((check.warnings ?? []) as string[]).filter((w) => !/: low confidence \(/.test(w));
+
+/** One decision a shape needs: shown as a question, or as answered once our team has answered it. */
+function MappingQuestion({ workspaceId, stepId, archetype, question, answer, can }: { workspaceId: string; stepId: string; archetype: string; question: string; answer?: string; can: boolean }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState(answer ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+  const save = (value: string | null) =>
+    start(async () => {
+      const res = await answerMappingQuestion(workspaceId, stepId, archetype, question, value);
+      if (!res.ok) setError(res.error);
+      else {
+        setError(null);
+        setOpen(false);
+        router.refresh();
+      }
+    });
+  return (
+    <li className={answer ? "is-answered" : undefined}>
+      <Icon name={answer ? "check-circle" : "circle-help"} size={15} />
+      <span className="rv-decision-body">
+        {readable(question)}
+        {answer && !open && (
+          <span className="question-answer is-answered">
+            <span className="question-answer-label">Answered by our team</span>
+            <span>{answer}</span>
+          </span>
+        )}
+        {can && !open && (
+          <span className="question-answer-actions">
+            <button type="button" className="btn btn-secondary" onClick={() => { setText(answer ?? ""); setOpen(true); }}>
+              {answer ? "Change the answer" : "Answer it ourselves"}
+            </button>
+            {answer && (
+              <button type="button" className="btn btn-secondary" disabled={pending} onClick={() => save(null)}>
+                Reopen
+              </button>
+            )}
+          </span>
+        )}
+        {open && (
+          <span className="question-answer">
+            <textarea rows={3} value={text} maxLength={2000} placeholder="The answer, on the client's behalf" onChange={(e) => setText(e.target.value)} aria-label={`Answer: ${question}`} />
+            <span className="question-answer-actions">
+              <button type="button" className="btn btn-primary" disabled={pending || text.trim().length < 3} onClick={() => save(text)}>
+                Save our answer
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={() => setOpen(false)}>
+                Cancel
+              </button>
+            </span>
+          </span>
+        )}
+        {error && <small role="alert">{error}</small>}
+      </span>
+    </li>
+  );
+}
+
 export function MappingStage({ step, guide, workspaceId, can, actions }: { step: OnboardingStep; guide: OnboardingGuide | null; workspaceId: string; can: boolean; actions?: React.ReactNode }) {
   const router = useRouter();
   const out = step.output as any;
@@ -67,10 +133,11 @@ export function MappingStage({ step, guide, workspaceId, can, actions }: { step:
   // Once the team has completed the step, the links it kept count as confirmed.
   const approved = step.status === "approved";
   const metas = Object.fromEntries((guide?.archetypes ?? []).map((a) => [a.archetype, a]));
+  const answers = answeredQuestions(out);
   const links: Link[] = (out.archetypes as any[]).map((a) => {
     const check = checks[a.archetype] ?? {};
     const unmappable = a.status === "unmappable";
-    return { a, check, ok: !unmappable && Boolean(check.ok), confirmed: approved || confirmedKeys.includes(a.archetype), unmappable, labOnly: Boolean(check.lab_not_run) };
+    return { a, check, ok: !unmappable && Boolean(check.ok), confirmed: approved || confirmedKeys.includes(a.archetype), unmappable, labOnly: Boolean(check.lab_not_run), open: ((a.questions ?? []) as string[]).filter((q) => !answers.has(`${a.archetype}|${q}`)).length };
   });
   // Links that pass their live test are the ones the calculations use; those are confirmed one by one.
   const reviewable = links.filter((l) => l.ok);
@@ -260,10 +327,6 @@ export function MappingStage({ step, guide, workspaceId, can, actions }: { step:
             <h4 id="mp-summary">
               {reviewable.length} of {links.length} shapes have a working source
             </h4>
-            <p className="rv-muted">
-              Each shape is one read-only query on their warehouse. Our tested calculations read only these shapes, so every metric works the same way for every customer. Confirm each link once its
-              decisions are answered.
-            </p>
             <div className="mapping-meter">
               <div className="mapping-meter-top">
                 <span>
@@ -289,13 +352,14 @@ export function MappingStage({ step, guide, workspaceId, can, actions }: { step:
 
           <ContextBenchmark subject="mapping" benchmark={out.context_benchmark} onExplain={(q) => ask(q, { history: turns, cards: [], attached: [] })} />
 
-          <Section icon="target" title="Shapes at a glance" point="What each standard shape reads from, and what it still needs. Open a shape for its fields.">
+          <Section icon="target" title="Shapes at a glance">
             <div className="rv-tiles">
               {links.map((l) => {
                 const st = status(l);
                 const view = viewOf(l.a.source_sql);
                 const from = view ? [view] : tablesOf(l.a.source_sql).length ? tablesOf(l.a.source_sql) : sources(l.a);
-                const found = (l.a.fields ?? []).filter((f: any) => f.source_columns?.length).length;
+                const tileFills: Record<string, number> = Object.fromEntries(((l.check.fills ?? []) as any[]).map((x) => [x.field, x.fill_pct]));
+                const found = (l.a.fields ?? []).filter((f: any) => f.source_columns?.length && !emptyIn(f, tileFills)).length;
                 return (
                   <button key={l.a.archetype} type="button" className={cn("rv-tile", `rv-tile-${st.tone === "ready" ? "ready" : st.tone === "missing" ? "missing" : "partial"}`)} onClick={() => jump(l.a.archetype)}>
                     <span className="rv-tile-top">
@@ -304,7 +368,7 @@ export function MappingStage({ step, guide, workspaceId, can, actions }: { step:
                     </span>
                     <span className="rv-tile-line">
                       {l.unmappable ? (
-                        l.a.questions?.[0] ? humanDates(l.a.questions[0]) : "No source in their data."
+                        l.a.questions?.[0] ? readable(l.a.questions[0]) : "No source in their data."
                       ) : from.length ? (
                         <>
                           {view ? "Through the view " : "From "}
@@ -318,7 +382,7 @@ export function MappingStage({ step, guide, workspaceId, can, actions }: { step:
                     {!l.unmappable && (
                       <span className="rv-tile-foot">
                         {found} of {(l.a.fields ?? []).length} fields found
-                        {(l.a.questions ?? []).length > 0 && ` · ${fmt.plural(l.a.questions.length, "decision")}`}
+                        {l.open > 0 && ` · ${fmt.plural(l.open, "decision")}`}
                       </span>
                     )}
                   </button>
@@ -352,8 +416,8 @@ export function MappingStage({ step, guide, workspaceId, can, actions }: { step:
             const fields: any[] = a.fields ?? [];
             // The fields that still need a human come first: low, then medium, then the ones already high.
             const rank = (f: any) => ({ low: 0, medium: 1, high: 2 })[f.confidence as string] ?? 1;
-            const found = fields.filter((f) => f.source_columns?.length).sort((x, y) => rank(x) - rank(y));
-            const missing = fields.filter((f) => !f.source_columns?.length);
+            const found = fields.filter((f) => f.source_columns?.length && !emptyIn(f, fills)).sort((x, y) => rank(x) - rank(y));
+            const missing = fields.filter((f) => !f.source_columns?.length || emptyIn(f, fills));
             const toCheck = found.filter((f) => f.confidence !== "high").length;
             return (
               <div key={key} data-link={key} className="rv-link-anchor">
@@ -367,7 +431,6 @@ export function MappingStage({ step, guide, workspaceId, can, actions }: { step:
                   <Lines
                     rows={[
                       ["Standard shape", <code key="k">{key}</code>],
-                      ["About it", meta?.description && firstSentence(meta.description) !== meta.description ? <span className="rv-muted">{meta.description.slice(firstSentence(meta.description).length).trim()}</span> : null],
                       ["Reads from", unmappable ? "Nothing: their warehouse has no source for this" : view ? <>The customer&apos;s view <code>{view}</code></> : tables.length ? <code>{tables.join(", ")}</code> : sources(a).map(shortName).join(", ")],
                       [
                         "Rows",
@@ -412,13 +475,10 @@ export function MappingStage({ step, guide, workspaceId, can, actions }: { step:
 
                   {(a.questions ?? []).length > 0 && (
                     <div className="rv-block">
-                      <Sub title={unmappable ? "What we would need" : "Decisions needed"} note={unmappable ? undefined : "answer before confirming"} />
+                      <Sub title={unmappable ? "What we would need" : "Decisions needed"} note={unmappable ? undefined : l.open ? `${l.open} to answer before confirming` : "all answered"} />
                       <ul className="rv-decisions">
                         {(a.questions as string[]).map((q) => (
-                          <li key={q}>
-                            <Icon name="circle-help" size={15} />
-                            <span>{humanDates(q)}</span>
-                          </li>
+                          <MappingQuestion key={q} workspaceId={workspaceId} stepId={step.id} archetype={key} question={q} answer={answers.get(`${key}|${q}`)} can={can && step.status === "proposed"} />
                         ))}
                       </ul>
                     </div>
@@ -429,17 +489,17 @@ export function MappingStage({ step, guide, workspaceId, can, actions }: { step:
                       <Sub title="Rules applied to their rows" />
                       <ul className="rv-rules">
                         {(a.filters as string[]).map((f) => (
-                          <li key={f}>{humanDates(f)}</li>
+                          <li key={f}>{readable(f)}</li>
                         ))}
                       </ul>
                     </div>
                   )}
 
-                  {(check.warnings ?? []).length > 0 && (
+                  {notesOf(check).length > 0 && (
                     <div className="rv-alert">
                       <b>Notes from the check</b>
                       <ul className="rv-list">
-                        {(check.warnings as string[]).map((w) => (
+                        {notesOf(check).map((w) => (
                           <li key={w}>{w}</li>
                         ))}
                       </ul>
@@ -457,16 +517,17 @@ export function MappingStage({ step, guide, workspaceId, can, actions }: { step:
                           <span role="columnheader">Confidence</span>
                         </div>
                         {[...found, ...missing].map((f) => {
-                          const has = f.source_columns?.length > 0;
+                          const blank = emptyIn(f, fills);
+                          const has = f.source_columns?.length > 0 && !blank;
                           return (
                             <div key={f.field} className={cn("rv-fr card-hover", !has && "rv-fr-missing")} role="row" title={f.reason}>
                               <span role="cell">
                                 <code className="rv-ours">{f.field}</code>
                                 {meanings[f.field] && <small className="rv-muted">{meanings[f.field]}</small>}
                               </span>
-                              <span role="cell">{has ? <code>{(f.source_columns as string[]).join(" + ")}</code> : <span className="rv-muted">Not in their data</span>}</span>
+                              <span role="cell">{has ? <code>{(f.source_columns as string[]).join(" + ")}</code> : blank ? <><code>{(f.source_columns as string[]).join(" + ")}</code> <span className="rv-muted">is empty in every row</span></> : <span className="rv-muted">Not in their data</span>}</span>
                               <span role="cell">
-                                {has ? humanDates(f.expression) : <span className="rv-muted">Left empty</span>}
+                                {has ? humanDates(f.expression) : <span className="rv-muted">{blank ? "Not usable: left empty" : "Left empty"}</span>}
                                 {has && f.confidence !== "high" && f.reason && <small className="rv-muted rv-why">Why not sure: {humanDates(f.reason)}</small>}
                                 {fills[f.field] != null && (
                                   <span className={cn("rv-fill", fills[f.field] < 50 && "low")}>

@@ -245,7 +245,6 @@ export function WhoSeesWhat({ state, step, editable, guide }: { state: Onboardin
         </span>
         <div>
           <h3>Metrics by role</h3>
-          <p>Review and adjust which measures each role watches before the customer runs the trial.</p>
         </div>
       </div>
       {adding && (
@@ -325,9 +324,6 @@ export function WhoSeesWhat({ state, step, editable, guide }: { state: Onboardin
               </div>
               <span className={`stage-badge ${countFor(selected.ref) ? "positive" : "accent"}`}>{countFor(selected.ref) ? "Assigned" : "Suggested"}</span>
             </div>
-            <p className="metric-role-description">
-              Tick the measures this role gets cards for. Leave &ldquo;alert at&rdquo; empty to alert only when the value moves unusually (trend).
-            </p>
             <fieldset>
               <legend className="stage-visually-hidden">Metrics for {selected.title}</legend>
               {ordered.map((m: any, i: number) => {

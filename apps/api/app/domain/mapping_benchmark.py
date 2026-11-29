@@ -95,6 +95,17 @@ def _split(ref: str) -> tuple[str, str]:
     return (parts[-2] if len(parts) > 1 else ""), parts[-1]
 
 
+def source_tables(sql: str) -> set[str]:
+    """The tables a source reads: after FROM or JOIN (the last part of a dotted name) and the
+    table in front of each dimension or measure listed in a semantic_view call. The view's own
+    name is not one: a sales view also holds purchase orders."""
+    text = sql.upper()
+    found = {m.split(".")[-1].strip('"') for m in re.findall(r'\b(?:FROM|JOIN)\s+([\w$."]+)', text)}
+    found |= set(re.findall(r"\b([A-Z][A-Z0-9_]{2,})\.[A-Z][A-Z0-9_]*\b", text))
+    found.discard("SEMANTIC_VIEW")
+    return {t for t in found if t}
+
+
 def _shape(
     a: dict[str, Any],
     defn: dict[str, Any] | None,
@@ -210,9 +221,7 @@ def _shape(
 
     hint = AREA_HINTS.get(SHAPE_AREA.get(key, ""))
     if hint and refs:
-        tables = {_split(r)[0] for _f, r in refs} | set(
-            re.findall(r"\b([A-Z_]{4,})\.[A-Z_]+", str(a.get("source_sql", "")).upper())
-        )
+        tables = {_split(r)[0] for _f, r in refs} | source_tables(str(a.get("source_sql", "")))
         ok = any(hint.search(t) for t in tables)
         probes.append(
             _probe(

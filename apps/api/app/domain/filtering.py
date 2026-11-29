@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from app.domain import card_trust
 from app.domain.config import RulesConfig
 from app.domain.detection import SignalDraft
 
@@ -34,6 +35,8 @@ def select_signals(
         weight = weights.get(s.metric_key, 1.0)
         if s.metric_key in state.downweighted_metrics:
             weight *= rules.downweight_factor
+        if card_trust.doubtful(s.evidence, rules):
+            weight *= rules.note_score_factor  # a likely data problem must not rank first
         score = s.est_impact * weight
         if s.fingerprint in state.suppressed_fingerprints:
             decisions.append(Decision(s, "suppressed", "feedback suppression", score))
@@ -53,7 +56,14 @@ def select_signals(
             chosen.append(d)
             per_metric[d.signal.metric_key] = n + 1
     taken = {id(d) for d in chosen}
-    chosen += [d for d in candidates if id(d) not in taken][: max(0, keep - len(chosen))]
+    for d in candidates:
+        key = d.signal.metric_key
+        if id(d) in taken or len(chosen) >= keep:
+            continue
+        if per_metric.get(key, 0) >= rules.max_signals_per_metric:
+            continue  # one measure must not fill the whole list
+        chosen.append(d)
+        per_metric[key] = per_metric.get(key, 0) + 1
     chosen.sort(key=lambda d: d.score, reverse=True)
     kept = {id(d) for d in chosen}
     decisions += chosen

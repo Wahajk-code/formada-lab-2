@@ -24,6 +24,18 @@ export function questionAnswers(output: unknown): IssueDecision[] {
     .map(({ q, a }) => ({ title: String(q.question), decision: "answered by our team", note: a.answer, by: String(a.by ?? "").replace(/^staff:/, "") }));
 }
 
+/** The questions our team answered on a mapping, from the mapping itself. */
+export function mappingAnswers(output: unknown): IssueDecision[] {
+  const given = Object.values(((output ?? {}) as any).question_answers ?? {}) as { archetype: string; question: string; answer: string; by?: string }[];
+  return given.map((a) => ({ title: String(a.question), decision: "answered by our team", note: a.answer, by: String(a.by ?? "").replace(/^staff:/, "") }));
+}
+
+/** shape + question -> the team's answer, so a card can show a question as settled. */
+export function answeredQuestions(output: unknown): Map<string, string> {
+  const given = Object.values(((output ?? {}) as any).question_answers ?? {}) as { archetype: string; question: string; answer: string }[];
+  return new Map(given.map((a) => [`${a.archetype}|${a.question}`, a.answer]));
+}
+
 /** The decisions the team made on the data issues of a Discovery answer, from the answer itself. */
 export function issueDecisions(output: unknown): IssueDecision[] {
   const out = (output ?? {}) as any;

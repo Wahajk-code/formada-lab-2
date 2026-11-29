@@ -1123,3 +1123,13 @@ dialog.help-dialog { width: min(780px, calc(100vw - 32px)); max-height: calc(100
 .question-answer p { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
 .question-answer textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--fd-border); border-radius: 9px; font: inherit; font-size: 13px; resize: vertical; }
 .question-answer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* ---- a decision on a mapping the team can answer ---- */
+.rv-decisions li { align-items: flex-start; }
+.rv-decision-body { display: grid; gap: 8px; min-width: 0; }
+.rv-decisions li.is-answered > svg { color: #1f6b42; }
+
+/* a panel with nothing in it takes no room */
+.stage-content-panel:empty { display: none; }
+
+.rv-ok { display: inline-flex; color: #1f6b42; }

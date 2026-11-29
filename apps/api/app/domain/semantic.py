@@ -336,6 +336,113 @@ def summarize_measure(
     return out
 
 
+# A field whose values are a short list of codes (a channel, a location type, a status).
+CATEGORY_NAME = re.compile(
+    r"(TYPE|STATUS|CHANNEL|KIND|CATEGORY|CLASS|DEPARTMENT|SOURCE|REGION|STATE|CURRENCY|UOM)$",
+    re.IGNORECASE,
+)
+CATEGORY_LIMIT = 12
+
+
+def category_picks(
+    views: Iterable[Mapping[str, Any]], limit: int = CATEGORY_LIMIT
+) -> list[dict[str, str]]:
+    """The code-list fields of the customers' views worth listing: each with the table that holds it
+    and a measure to read it with (its own table's, else the view's first fact). The mapper cannot
+    write a rule for `channel` or `location kind` without seeing the codes the customer uses."""
+    picks: list[dict[str, str]] = []
+    for v in views:
+        tables = [t for t in v.get("tables", []) if t.get("dimensions") is not None]
+        facts = [t for t in tables if t.get("metrics")]
+        if not facts:
+            continue
+        for t in tables:
+            home = t if t.get("metrics") else facts[0]
+            measure = pick_measure(home)
+            if measure is None:
+                continue
+            for d in t["dimensions"]:
+                name = str(d["name"])
+                if (
+                    _family(d.get("type")) == "text"
+                    and not _is_date(d)
+                    and CATEGORY_NAME.search(name)
+                ):
+                    picks.append(
+                        {
+                            "view": str(v["view"]),
+                            "table": str(t["table"]),
+                            "column": name,
+                            "measure_table": str(home["table"]),
+                            "measure": measure,
+                        }
+                    )
+    return picks[:limit]
+
+
+def view_category_sql(database: str, pick: Mapping[str, str]) -> str:
+    """The codes of one field with how much of the measure each carries, biggest first."""
+    column, measure = check_ident(pick["column"]), check_ident(pick["measure"])
+    dim = _ref(pick["table"], pick["column"])
+    met = _ref(pick["measure_table"], pick["measure"])
+    return (
+        f"select {column}::varchar as value, {measure} as amount "
+        f"from semantic_view({view_from(database, pick['view'])} dimensions {dim} metrics {met}) "
+        "order by 2 desc nulls last limit 25"
+    )
+
+
+def pick_time_fact(views: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """The fact table whose history says most about the data: a stock-like one first, else the one
+    with the most measured dates. Returns the pieces of its time query, or None."""
+    best: tuple[int, int, dict[str, Any]] | None = None
+    for v in views:
+        for t in v.get("tables", []):
+            if not t.get("metrics") or not t.get("dimensions"):
+                continue
+            date_dim, measure = pick_date_dim(t), pick_measure(t)
+            items = item_dims(t)
+            if not date_dim or not measure or not items:
+                continue
+            entities = [n for n in pick_key_dims(t, date_dim) if not ITEM_LIKE.match(n)][:2]
+            stocklike = (
+                1
+                if re.search(r"INVENTORY|STOCK|ITEM_?LOCATION", str(t["table"]), re.IGNORECASE)
+                else 0
+            )
+            dates = int((t.get("measured") or {}).get("dates") or 0)
+            pick = {
+                "view": str(v["view"]),
+                "table": str(t["table"]),
+                "date": date_dim,
+                "item": items[0],
+                "entities": entities,
+                "measure": measure,
+            }
+            if best is None or (stocklike, dates) > best[:2]:
+                best = (stocklike, dates, pick)
+    return best[2] if best else None
+
+
+def time_profile_sql(database: str, pick: Mapping[str, Any], since: str) -> str:
+    """Rows per date of a fact, read through its view: one row is one combination of item, entity
+    and date, which is what the view returns. Also how many distinct entities each date has."""
+    table = str(pick["table"])
+    dims = [pick["date"], pick["item"], *pick["entities"]]
+    listed = ", ".join(_ref(table, d) for d in dims)
+    inner = ", ".join(
+        [f"{check_ident(pick['date'])} as d", f"{check_ident(pick['item'])} as it"]
+        + [f"{check_ident(e)} as e{i}" for i, e in enumerate(pick["entities"])]
+    )
+    counts = "".join(f", count(distinct e{i}) as e_{i}" for i in range(len(pick["entities"])))
+    return (
+        f"select d, count(*) as n_rows{counts} from (select {inner} from semantic_view("
+        f"{view_from(database, str(pick['view']))} dimensions {listed} "
+        f"metrics {_ref(table, str(pick['measure']))} "
+        f"where {_ref(table, str(pick['date']))} >= '{_iso_date(since)}')) group by d order by d"
+    )
+
+
 def view_codes_sql(
     database: str, view: str, table: str, dim: str, date_dim: str, measure: str, since: str
 ) -> str:  # fmt: skip

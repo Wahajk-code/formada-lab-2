@@ -1,0 +1,80 @@
+key: weeks_of_cover
+version: 7
+playbook: purchasing
+description: >
+  Weeks of stock cover per item (SKU and name: on hand / average weekly units sold over the trailing
+  4 weeks), per week, for the items that are selling and hold the most stock. Items that do not
+  sell (packaging, supplies, dead stock) have no cover to speak of and are left out. High cover
+  ties up cash. Cover is shown up to two years: beyond that it is simply dead stock. Driver: what the
+  stock on hand is worth (at cost) now, so the money at stake is in money, not in units.
+archetypes:
+  inv: inventory_position
+  sl: sales_line
+  snap: inventory_snapshot
+params:
+  max_entities: { type: integer, default: 150, minimum: 20, maximum: 400 }
+  weeks: { type: integer, default: 16, minimum: 14, maximum: 52 }
+  min_on_hand: { type: integer, default: 40 }
+  min_weekly_units: { type: number, default: 1 }
+  cover_cap_weeks: { type: integer, default: 104, minimum: 26, maximum: 520 }
+sql: |
+  with daily as (
+    select {{inv.sku}} as item, {{inv.snapshot_date}}::date as d,
+           sum({{inv.on_hand_units}}) as on_hand
+    from ({{inv}}) as inv
+    where {{inv.snapshot_date}} > dateadd('week', -%(weeks)s, %(period_end)s::date)
+      and {{inv.snapshot_date}} <= %(period_end)s::date
+    group by 1, 2
+  ), stock as (
+    -- one point per item and week: the last snapshot of the week (the customer moved from weekly to daily)
+    select item, d as week_end, on_hand from daily
+    qualify d = max(d) over (partition by item, date_trunc('week', d))
+  ), sold as (
+    select inv.item, inv.week_end, max({{sl.style_name}}) as nm,
+           sum({{sl.units_sold}}) / 4.0 as weekly_units
+    from stock inv
+    join ({{sl}}) as sl
+      on {{sl.sku}} = inv.item
+     and {{sl.sale_date}} > dateadd('day', -28, inv.week_end)
+     and {{sl.sale_date}} <= inv.week_end
+    group by 1, 2
+  ), labels as (
+    select item, max(nm) as nm from sold group by 1
+  )
+  select coalesce(s.item || ' - ' || l.nm, s.item) as entity,
+         dateadd('day', -6, s.week_end)::date as period_start,
+         least(round(s.on_hand / greatest(coalesce(d.weekly_units, 0), 0.5), 2), %(cover_cap_weeks)s) as value,
+         s.on_hand as n
+  from stock s
+  left join sold d on d.item = s.item and d.week_end = s.week_end
+  left join labels l on l.item = s.item
+  where s.item in (select st.item from stock st
+                   join sold sd on sd.item = st.item and sd.week_end = st.week_end
+                   where st.week_end = (select max(week_end) from stock)
+                     and st.on_hand >= %(min_on_hand)s
+                     and sd.weekly_units >= %(min_weekly_units)s
+                   order by st.on_hand desc limit %(max_entities)s)
+  group by s.item, l.nm, s.week_end, s.on_hand, d.weekly_units
+  order by entity, period_start
+  limit %(row_cap)s
+drivers:
+  stock_value:
+    exposure: on_hand_value
+    sql: |
+      with sales28 as (
+        select {{sl.sku}} as item, max({{sl.style_name}}) as nm
+        from ({{sl}}) as sl
+        where {{sl.sale_date}} > dateadd('day', -28, %(period_end)s::date)
+          and {{sl.sale_date}} <= %(period_end)s::date
+        group by 1 having sum({{sl.units_sold}}) / 4.0 >= %(min_weekly_units)s
+      ), worth as (
+        select {{snap.item_id}} as item, sum({{snap.on_hand_value}}) as on_hand_value
+        from ({{snap}}) as snap
+        where {{snap.snapshot_date}} = (select max({{snap.snapshot_date}}) from ({{snap}}) as s2
+                                        where {{snap.snapshot_date}} <= %(period_end)s::date)
+        group by 1
+      )
+      select coalesce(w.item || ' - ' || a.nm, w.item) as entity, w.on_hand_value
+      from worth w join sales28 a on a.item = w.item
+      order by w.on_hand_value desc
+      limit %(row_cap)s

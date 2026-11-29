@@ -415,6 +415,10 @@ export async function answerDiscoveryQuestion(id: string, stepId: string, questi
   return attempt(() => consoleApi.answerQuestion(id, stepId, questionId, answer), ob(id));
 }
 
+export async function answerMappingQuestion(id: string, stepId: string, archetype: string, question: string, answer: string | null) {
+  return attempt(() => consoleApi.answerMappingQuestion(id, stepId, archetype, question, answer), ob(id));
+}
+
 export async function setIssueDecision(id: string, stepId: string, issueId: string, status: IssueStatus, note: string) {
   return attempt(() => consoleApi.issueStatus(id, stepId, issueId, status, note), ob(id));
 }

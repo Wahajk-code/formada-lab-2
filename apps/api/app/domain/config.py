@@ -22,6 +22,8 @@ class RulesConfig:
     note_days_over: int = 180
     note_jump_ratio: float = 4.0
     note_min_history_weeks: int = 6
+    # A number that may be a data problem ranks below real ones (domain/filtering.py)
+    note_score_factor: float = 0.25
     control_total_tolerance_pct: float = 1.0
     backtest_noisy_week_pct: float = 60.0
     backtest_lead_weeks: int = 4
@@ -40,6 +42,13 @@ class RulesConfig:
     wow_min_level_z: float = 1.0
     min_weeks_of_history: int = 8
     min_signal_impact: float = 1000.0
+    # A manager's and an executive's cards must be worth this many times the floor (a store's 1,700 CAD is a store manager's matter)
+    manager_impact_multiple: float = 3.0
+    # A common alert level across entities whose sizes differ by more than this (p90 over median) is refused
+    max_level_spread: float = 4.0
+    # One measure never takes more than this many of a role's cards (five flavours of one sachet are one finding)
+    max_signals_per_metric: int = 3
+    executive_impact_multiple: float = 10.0
     # Filtering
     top_signals_per_role: int = 8
     # Each measure with a problem gets its strongest one into the list before money ranks the rest.
@@ -56,10 +65,14 @@ class RulesConfig:
     # Onboarding: share of mapped rows allowed to repeat their grain before the mapping is refused
     mapping_grain_tolerance_pct: float = 0.5
     mapping_sku_overlap_min_pct: float = 60.0
+    # Onboarding: a categorical field (location kind) that falls into 'other' on more rows than this is refused
+    mapping_other_max_pct: float = 60.0
     # Onboarding discovery: join tests per warehouse and the share of values a join must find
     discovery_join_probe_budget: int = 40
     # Measuring queries on the customer's views that run at the same time (they do not depend on each other)
     discovery_parallel_queries: int = 4
+    # 0 = only the customer's semantic views are read (ADR 0033, 0038); 1 = granted base tables are scanned too
+    read_base_tables: int = 0
     discovery_join_min_overlap_pct: float = 90.0
     # Mapping health at the start of each run: change versus the approved mapping that raises a warning
     mapping_health_rows_change_pct: float = 30.0
@@ -74,6 +87,8 @@ class RulesConfig:
     max_concurrent_runs_per_tenant: int = 2
     query_timeout_seconds: int = 300
     query_row_cap: int = 500
+    # Metrics of one run read from the warehouse this many at a time (1 = one after another)
+    run_parallel_queries: int = 3
     llm_log_retention_days: int = 90
     # Access: invites and in-app sign-in (ADR 0023)
     invite_valid_days: int = 14
@@ -124,6 +139,7 @@ SCHEMA: dict[str, Setting] = {
     "card_expiry_days": Setting("cards", "Card expiry", "Open cards without action expire after this many days.", 7, 120, "days"),
     "note_days_over": Setting("cards", "Duration that needs a check", "A duration in days above this gets a note on its card to check that the dates behind it are actual dates.", 30, 730, "days"),
     "note_jump_ratio": Setting("cards", "Jump that needs a check", "A number this many times above (or one over this many times below) its usual level gets a note on its card to confirm it at the source, since such jumps are often a data problem.", 1.5, 20.0, "x"),
+    "note_score_factor": Setting("cards", "Rank of a doubtful number", "A number that code finds hard to believe (a jump of many times, over 100%, an impossible delay) counts for this share of its money when cards are ranked, so a likely data problem does not take the top place. 1 means no discount.", 0.05, 1.0, "x"),
     "note_min_history_weeks": Setting("cards", "History that needs a note", "A card based on fewer weeks of history than this says so.", 2, 52, "weeks"),
     "control_total_tolerance_pct": Setting("cards", "Control total tolerance", "How far our number may be from a figure the client gave us before it counts as not matching, as a percentage of their figure.", 0.0, 20.0, "%"),
     "backtest_noisy_week_pct": Setting("detection", "Too-noisy backtest", "When replayed on a client's history, a metric that would have raised a signal in more than this share of weeks is called too noisy.", 10.0, 100.0, "%"),
@@ -142,6 +158,10 @@ SCHEMA: dict[str, Setting] = {
     "wow_change_threshold_pct": Setting("detection", "Week-over-week threshold", "Minimum move since last week for a week-over-week signal.", 5.0, 100.0, "%"),
     "wow_min_level_z": Setting("detection", "Week-over-week level check", "A week-over-week jump also needs a level move of this many sd.", 0.0, 3.0, "sd"),
     "min_weeks_of_history": Setting("detection", "Minimum history", "Entities with fewer weeks of data are skipped.", 4, 52, "weeks"),
+    "max_signals_per_metric": Setting("detection", "Most cards from one measure", "A role gets at most this many signals from one measure, so one finding cannot fill its whole list.", 1, 12, "signals"),
+    "max_level_spread": Setting("detection", "Widest spread for one alert level", "A shared alert level (a percentile or a multiple of the median) is refused for a measure whose entities differ in size by more than this, because the big ones would always breach it (a warehouse against a shop).", 1.5, 20, "x"),
+    "manager_impact_multiple": Setting("detection", "Manager materiality", "A manager only gets a card worth at least this many times the materiality floor.", 1, 50, "x"),
+    "executive_impact_multiple": Setting("detection", "Executive materiality", "An executive only gets a card worth at least this many times the materiality floor.", 1, 100, "x"),
     "min_signal_impact": Setting("detection", "Materiality floor", "Signals with a smaller estimated impact are dropped.", 0.0, 100000.0, "CAD"),
     "top_items_per_problem": Setting("filtering", "Top items per problem", "Items behind each problem shown to the card writer, so cards can name what to act on. 0 sends totals only.", 0, 25, "items"),
     "top_signals_per_role": Setting("filtering", "Signals per role", "Strongest signals passed to the card writer per run.", 1, 20, "signals"),
@@ -152,7 +172,9 @@ SCHEMA: dict[str, Setting] = {
     "agent_examples_max": Setting("agents", "Feedback examples per prompt", "Past actioned and rejected cards shown to the card writer.", 0, 12, "examples"),
     "agent_examples_days": Setting("agents", "Example look-back", "Only feedback newer than this becomes an example.", 7, 730, "days"),
     "mapping_sku_overlap_min_pct": Setting("agents", "Item codes shared by mappings", "Share of recently sold item codes that must also appear in the stock and purchase mappings, or the mapping is refused (the shapes could not be joined by item).", 0, 100, "%"),
+    "mapping_other_max_pct": Setting("agents", "Catch-all share in a mapping", "Share of rows a categorical field (for example a location kind) may leave as 'other' before onboarding refuses the rule, because it recognises almost nothing.", 10, 100, "%"),
     "mapping_grain_tolerance_pct": Setting("agents", "Repeated rows in a mapping", "Share of a mapped source's rows allowed to repeat their grain (item, location, date) before onboarding refuses it.", 0, 20, "%"),
+    "read_base_tables": Setting("agents", "Read tables directly", "0 reads only the customer's semantic views (the default and the rule). 1 also scans base tables the customer granted, which costs warehouse credits and bypasses the view; keep it 0 unless a workspace has no semantic view.", 0, 1, ""),
     "discovery_parallel_queries": Setting("agents", "Measuring queries at once", "How many of the read-only measuring queries on the customer's views run at the same time during discovery. More is faster on their warehouse and costs the same work; 1 runs them one after another.", 1, 8, "queries"),
     "discovery_join_probe_budget": Setting("agents", "Join tests in discovery", "How many candidate joins discovery tests against the data (one query each).", 0, 200, "tests"),
     "discovery_join_min_overlap_pct": Setting("agents", "Join overlap to confirm", "Share of a column's values that must exist on the key side before a join counts as confirmed.", 50, 100, "%"),
@@ -164,6 +186,7 @@ SCHEMA: dict[str, Setting] = {
     "digest_lookback_days": Setting("digest", "Digest look-back", "Cards newer than this count as new in the weekly email.", 1, 31, "days"),
     "max_concurrent_runs_per_tenant": Setting("runs", "Concurrent runs", "Runs at the same time per workspace (spec: 2).", 1, 5, "runs"),
     "query_timeout_seconds": Setting("runs", "Query timeout", "Per-template timeout in the warehouse (spec: 300 s).", 30, 1800, "s"),
+    "run_parallel_queries": Setting("runs", "Metrics read at once", "How many of a run's metrics are read from the customer's warehouse at the same time. More finishes a run sooner and costs the same work; 1 reads them one after another.", 1, 8, "metrics"),
     "query_row_cap": Setting("runs", "Row cap", "Maximum rows a template may return (spec: 500).", 50, 5000, "rows"),
     "llm_log_retention_days": Setting("runs", "AI log retention", "Raw prompts and responses are purged after this (spec: 90 days).", 7, 365, "days"),
     "invite_valid_days": Setting("access", "Invite validity", "An invite link expires after this many days.", 1, 60, "days"),
@@ -184,6 +207,7 @@ SIMPLE: dict[str, str] = {
     "rollup_top_n": "How many of their team's cards a manager also sees.",
     "note_days_over": "How long a duration may be before its card says to check the dates.",
     "note_jump_ratio": "How many times its usual level a number may jump before its card says to check the data.",
+    "note_score_factor": "How much of its money a doubtful number keeps when cards are ranked.",
     "note_min_history_weeks": "Cards built on less history than this say so.",
     "control_total_tolerance_pct": "How close our numbers must be to the client's own control totals.",
     "backtest_noisy_week_pct": "Replayed on history, a metric firing in more weeks than this is too noisy.",
@@ -201,6 +225,10 @@ SIMPLE: dict[str, str] = {
     "wow_change_threshold_pct": "How big a jump since last week must be to count.",
     "wow_min_level_z": "A weekly jump must also be away from usual, not just noise.",
     "min_weeks_of_history": "Locations or items with less history than this are skipped.",
+    "max_signals_per_metric": "The most cards one measure may take from a role.",
+    "max_level_spread": "How different in size entities can be before one shared alert level is refused.",
+    "manager_impact_multiple": "How much bigger than the floor a problem must be to reach a manager.",
+    "executive_impact_multiple": "How much bigger than the floor a problem must be to reach an executive.",
     "min_signal_impact": "The smallest problem, in money, worth a card.",
     "top_items_per_problem": "How many items a card can name (e.g. the 10 products behind a pile-up).",
     "top_signals_per_role": "How many problems per person the card writer looks at each week.",
@@ -211,8 +239,10 @@ SIMPLE: dict[str, str] = {
     "agent_examples_max": "How many past answered cards the card writer learns from.",
     "agent_examples_days": "How old a past answer can be to still teach the card writer.",
     "mapping_sku_overlap_min_pct": "How many sold items must also appear in stock and purchasing before we trust the item codes.",
+    "mapping_other_max_pct": "How much of a location or channel list may stay in the catch-all group before we call the rule too weak.",
     "mapping_grain_tolerance_pct": "How many repeated rows a mapping may have before we call it a bad join.",
     "discovery_join_probe_budget": "How many joins we test against the customer's data during discovery.",
+    "read_base_tables": "Whether tables are read directly. Normally never: only the customer's views.",
     "discovery_parallel_queries": "How many measuring queries run at once on the customer's views during discovery.",
     "discovery_join_min_overlap_pct": "How well two columns must match before we call them a real join.",
     "mapping_health_rows_change_pct": "How big a jump in a customer's row counts we flag before computing metrics.",
@@ -223,6 +253,7 @@ SIMPLE: dict[str, str] = {
     "digest_lookback_days": "Which cards the weekly email calls new.",
     "max_concurrent_runs_per_tenant": "How many runs one workspace can have going at once.",
     "query_timeout_seconds": "How long one warehouse query may run before we stop it.",
+    "run_parallel_queries": "How many measures a run reads from the warehouse at once.",
     "query_row_cap": "The most rows one measure may read from the warehouse.",
     "llm_log_retention_days": "How long we keep the AI's raw prompts and answers.",
     "invite_valid_days": "How long an invite link works.",

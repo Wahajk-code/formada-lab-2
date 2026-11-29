@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- agent outputs are schema-checked JSON */
 import { WORDS } from "@/components/console/onboarding/mapping-guide";
+import { Icon } from "@/components/ui/icon";
 import { Section, Status, type Tone } from "@/components/console/onboarding/review-kit";
 import type { OnboardingGuide, OnboardingState } from "@/lib/console-api";
 
@@ -70,7 +71,6 @@ export function RoleCoverage({ state, guide }: { state: OnboardingState; guide: 
       id="rv-role-coverage"
       icon="users"
       title="Which roles will have data"
-      point="Each role reads certain data (a buyer reads purchase orders). This shows which roles will get cards from what Mapping confirmed, and what the others are waiting for."
       count={<Status tone={ok === rows.length ? "ready" : "partial"}>{`${ok} of ${rows.length} ready`}</Status>}
     >
       <div className="stage-table-scroll">
@@ -93,8 +93,16 @@ export function RoleCoverage({ state, guide }: { state: OnboardingState; guide: 
                 <td>{playbook ? (PLAYBOOK_WORD[playbook] ?? playbook) : "–"}</td>
                 <td>{playbook === "executive" ? "Every area" : core.length ? names(core) : "–"}{extra.length > 0 && <small className="rv-muted"> + {names(extra)}</small>}</td>
                 <td>
-                  <Status tone={v.tone}>{v.word}</Status>
-                  {v.why && <small className="rv-muted rv-why"> {v.why}</small>}
+                  {v.tone === "ready" ? (
+                    <span className="rv-ok" title={v.word} aria-label={v.word}>
+                      <Icon name="check" size={15} />
+                    </span>
+                  ) : (
+                    <>
+                      <Status tone={v.tone}>{v.word}</Status>
+                      {v.why && <small className="rv-muted rv-why"> {v.why}</small>}
+                    </>
+                  )}
                 </td>
               </tr>
             ))}

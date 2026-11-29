@@ -23,7 +23,7 @@ from app.core.errors import Conflict, Invalid, NotFound
 from app.core.logging import get_logger
 from app.domain import discovery_benchmark as benchmark
 from app.domain import discovery_cards as dc
-from app.domain import discovery_diff, issue_status, question_answers
+from app.domain import discovery_diff, issue_status, mapping_answers, question_answers
 from app.domain import onboarding as ob
 from app.domain.config import SCHEMA, coerce
 from app.integrations.llm import get_llm
@@ -178,6 +178,31 @@ async def _context(
 # ---- validate one item and save a new proposal ----------------------------------------------
 
 
+async def _mapping_checks(
+    tenant_id: uuid.UUID, base: OnboardingStep, data: dict[str, Any], key: str, changed: bool
+) -> dict[str, Any]:
+    """The checks of a mapping after one link was touched. Confirming, locking or unlocking leaves
+    the SQL as it was, so the earlier results stand and the warehouse is not asked again (a full
+    check of all shapes takes minutes). A changed link is checked alone and merged into the rest."""
+    before: dict[str, Any] = json.loads(json.dumps(base.checks or {}))
+    if not changed and before.get("archetypes"):
+        return before
+    discovery = await svc._latest(tenant_id, "discovery", approved=True)
+    only = {**data, "archetypes": [a for a in data["archetypes"] if a["archetype"] == key]}
+    fresh = await svc.check_mapping(
+        svc._warehouse(),
+        await svc._connection(tenant_id),
+        tenant_id,
+        only if before.get("archetypes") else data,
+        (discovery.input or {})["profile"],
+        await svc._archetypes(),
+        (data, before["archetypes"]) if before.get("archetypes") else None,
+    )
+    if not before.get("archetypes"):
+        return fresh
+    return svc.merge_mapping_checks(before, fresh, data)
+
+
 async def _save(
     actor: str,
     tenant_id: uuid.UUID,
@@ -202,15 +227,7 @@ async def _save(
     checks: dict[str, Any]
 
     if step == "mapping":
-        discovery = await svc._latest(tenant_id, "discovery", approved=True)
-        checks = await svc.check_mapping(
-            svc._warehouse(),
-            await svc._connection(tenant_id),
-            tenant_id,
-            data,
-            (discovery.input or {})["profile"],
-            await svc._archetypes(),
-        )
+        checks = await _mapping_checks(tenant_id, base, data, key, changed=item is not None)
     elif step == "org":
         report = ob.check_org(data, {a["key"] for a in await svc._role_archetypes()})
         checks = {
@@ -982,6 +999,38 @@ async def answer_question(
         else f"question reopened: {asked[:120]}"
     )
     saved = await _save_cards(actor, tenant_id, base, data, what, [qid])
+    return {**saved, "answers": data.get("question_answers", {})}
+
+
+async def answer_mapping_question(
+    actor: str,
+    tenant_id: uuid.UUID,
+    step_id: uuid.UUID,
+    archetype: str,
+    question: str,
+    answer: str | None,
+) -> dict[str, Any]:
+    """Answer one question of a mapping ourselves, or reopen it. No warehouse check is needed: the
+    answer changes nothing in the SQL until the next run, which is told it."""
+    base = await _proposal(tenant_id, "mapping", step_id)
+    try:
+        data = mapping_answers.set_answer(
+            json.loads(json.dumps(base.output)),
+            archetype,
+            question,
+            answer,
+            actor,
+            datetime.now(UTC).isoformat(),
+        )
+    except ValueError as exc:
+        raise Invalid(str(exc)) from exc
+    what = (
+        f"mapping question answered: {question[:120]}"
+        if answer and answer.strip()
+        else f"mapping question reopened: {question[:120]}"
+    )
+    checks = {**(base.checks or {}), "edited_by": actor, "edited_item": archetype}
+    saved = await svc._edited_copy(actor, tenant_id, base, data, checks, what=what)
     return {**saved, "answers": data.get("question_answers", {})}
 
 

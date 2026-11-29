@@ -57,6 +57,27 @@ def judge(
     return {**base, "status": FOUND, "reason": "", "missing": []}
 
 
+def blocked_templates(
+    library: Mapping[str, Iterable[Mapping[str, Any]]],
+    measured: Mapping[str, Mapping[str, float] | None],
+) -> dict[str, list[str]]:
+    """Template key -> the fields it needs that the approved mapping measured as empty.
+
+    library: archetype -> its entries (catalog/metric_library). measured: archetype -> {field: fill}
+    for the approved mappings; None (or absent) means nothing was measured, so nothing is blocked.
+    A template that no metric of the library describes is never blocked."""
+    out: dict[str, list[str]] = {}
+    for archetype, entries in library.items():
+        fills = measured.get(archetype)
+        if fills is None:
+            continue
+        for e in entries:
+            empty = [f for f in e.get("needs", []) if not _present(f, fills)]
+            if empty and e.get("template"):
+                out[str(e["template"])] = empty
+    return out
+
+
 def explain(row: Mapping[str, Any]) -> str:
     """The reason in one plain sentence."""
     reason, missing = row.get("reason"), ", ".join(row.get("missing") or [])

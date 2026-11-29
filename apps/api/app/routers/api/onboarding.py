@@ -133,7 +133,7 @@ async def import_microsoft(body: MicrosoftIn, principal: CurrentPrincipal) -> di
 class AskIn(BaseModel):
     step: Step
     question: str = Field(max_length=2000)
-    history: list[dict[str, Any]] = Field(default=[], max_length=20)
+    history: list[dict[str, Any]] = Field(default=[], max_length=400)
 
 
 class SuggestionsIn(BaseModel):
@@ -146,7 +146,7 @@ class SuggestionsIn(BaseModel):
 @router.post("/onboarding/assistant")
 async def ask_ai(body: AskIn, principal: CurrentPrincipal) -> dict[str, Any]:
     """Plain answers about the client's onboarding; suggestions on metrics and rules."""
-    history = [assistant.Turn(**t) for t in body.history]
+    history = [assistant.Turn(**t) for t in body.history[-20:]]
     return await assistant.client_ask(principal, body.step, body.question, history)
 
 

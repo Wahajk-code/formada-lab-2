@@ -44,7 +44,7 @@ import { RulesPresets } from "@/components/console/onboarding/rules-presets";
 import { ConnectReach } from "@/components/console/onboarding/connect-reach";
 import { ContextBenchmark, type Benchmark } from "@/components/console/onboarding/context-benchmark";
 import { RoleCoverage } from "@/components/console/onboarding/role-coverage";
-import { SavedNotes, issueDecisions, questionAnswers } from "@/components/console/onboarding/saved-notes";
+import { SavedNotes, issueDecisions, mappingAnswers, questionAnswers } from "@/components/console/onboarding/saved-notes";
 import { StepChat } from "@/components/console/onboarding/step-chat";
 import {
   blockingChecks,
@@ -77,6 +77,23 @@ const AGENT_STEPS: OnboardingStepName[] = [
 // ---------------------------------------------------------------------------------------------
 // Verdicts: the few things the team needs to decide, in plain words
 // ---------------------------------------------------------------------------------------------
+
+/** The org web as the team approved it: the client's chart without the roles the data cannot serve, each
+ * kept role under its nearest kept manager and in the department the proposal gave it. Before approval,
+ * or without a proposal, the client's own chart. */
+function orgInEffect(draft: OnboardingState["draft"], step: OnboardingStep | null | undefined): OnboardingState["draft"] {
+  const roles = ((step?.output as { roles?: { ref: string; department?: string }[] } | null | undefined)?.roles ?? []) as { ref: string; department?: string }[];
+  if (step?.status !== "approved" || !roles.length || !draft.nodes.length) return draft;
+  const kept = new Map(roles.map((r) => [r.ref, r.department ?? ""]));
+  const byId = new Map(draft.nodes.map((n) => [n.id, n]));
+  const keptParent = (id: string | null): string | null => {
+    let cur = id ? byId.get(id) : undefined;
+    while (cur && !kept.has(cur.id)) cur = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+    return cur ? cur.id : null;
+  };
+  const nodes = draft.nodes.filter((n) => kept.has(n.id)).map((n) => ({ ...n, department: kept.get(n.id) || n.department, parent_id: keptParent(n.parent_id) }));
+  return { ...draft, nodes };
+}
 
 function OrgVerdict({ state, can }: { state: OnboardingState; can: boolean }) {
   const router = useRouter();
@@ -182,7 +199,6 @@ function TrialRunPanel({ state, canRun }: { state: OnboardingState; canRun: bool
         </span>
         <div>
           <h3>Validate the setup</h3>
-          <p>Run the roles and measures on the customer&apos;s real data and check what each role would see.</p>
         </div>
         <span className="stage-badge accent">Trial run</span>
       </div>
@@ -220,11 +236,7 @@ function GoLiveBar({ state, can }: { state: OnboardingState; can: boolean }) {
         </span>
         <div>
           <h3>{live ? `Live since ${new Date(state.live_at!).toLocaleDateString("en-CA", { timeZone: state.workspace.timezone })}` : "Go live"}</h3>
-          <p>
-            {live
-              ? "The customer's full app is unlocked."
-              : "The customer reviews the trial and goes live from their workspace. You can also do it for them."}
-          </p>
+          {live && <p>The customer&apos;s full app is unlocked.</p>}
         </div>
       </div>
       {!live && (
@@ -621,18 +633,17 @@ function AgentActions({
         </span>
         <div>
           <h3>{copy.title}</h3>
-          <p>{copy.body}</p>
         </div>
       </div>
       <div className="stage-form">
-        {name !== "discovery" && (
+        {name !== "discovery" && name !== "mapping" && (
           <label>
             Extra instructions for the AI (optional)
             <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={2000} disabled={!can || running} placeholder={copy.example} />
             <small className="rv-muted">The AI already follows its built-in instructions. Add notes only for what is special about this client. Leave it empty otherwise.</small>
           </label>
         )}
-        <SavedNotes workspaceId={id} step={name} notes={state.notes ?? []} can={can} decisions={name === "discovery" ? [...issueDecisions(step?.output), ...questionAnswers(step?.output)] : []} />
+        <SavedNotes workspaceId={id} step={name} notes={state.notes ?? []} can={can} decisions={name === "discovery" ? [...issueDecisions(step?.output), ...questionAnswers(step?.output)] : name === "mapping" ? mappingAnswers(step?.output) : []} />
         {body}
       </div>
     </section>
@@ -788,7 +799,7 @@ export function StepView({
       <header className="step-heading">
         <div>
           <h2 id="step-heading">{meta.title}</h2>
-          {stepKey !== "discovery" && <p>{meta.what}</p>}
+          {stepKey === "connect" && <p>{meta.what}</p>}
         </div>
       </header>
       <div className={cn("onboarding-grid", stepKey === "org" && "builder-layout")}>
@@ -853,7 +864,6 @@ export function StepView({
               </span>
               <div>
                 <h3>Customer suggestions</h3>
-                <p>Review what the customer would like their roles to track.</p>
               </div>
             </div>
             {(() => {
@@ -903,7 +913,7 @@ export function StepView({
         {ready && stepKey === "metrics" && (
           <MetricLibrary key={`lib-${step!.id}`} state={state} step={step!} editable={editable && step!.status === "proposed"} />
         )}
-        {stepKey === "org" && !locked && <OrgBuilder draft={state.draft} editable={false} />}
+        {stepKey === "org" && !locked && <OrgBuilder draft={orgInEffect(state.draft, step)} editable={false} />}
         {stepKey === "connect" && !locked && <ConnectStep state={state} can={editable} />}
         {stepKey === "connect" && !locked && state.connection && (
           <section className="stage-panel stage-content-panel space-y-4">
@@ -918,7 +928,7 @@ export function StepView({
               workspaceId={state.workspace.id}
               runId={state.trial?.run_id ?? null}
               running={state.trial?.status === "running"}
-              roleCount={state.draft.nodes.length}
+              roleCount={orgInEffect(state.draft, state.steps?.org).nodes.length}
               can={editable}
               currency={state.workspace.currency}
             />

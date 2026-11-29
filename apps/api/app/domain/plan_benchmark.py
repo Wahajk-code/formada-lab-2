@@ -30,6 +30,9 @@ SHAPE_PLAYBOOK = {
     "inventory_position": "inventory",
     "inventory_snapshot": "inventory",
 }
+# A role's playbook may take measures of these areas: a buyer or planner acts on stock cover and
+# stock-outs as much as on orders, so purchasing roles can own inventory measures.
+AREAS_FOR = {"purchasing": {"purchasing", "inventory"}}
 # A level beyond these is not a real alert level for that unit.
 IMPLAUSIBLE = {"days": 180.0, "percentage points": 100.0, "%": 100.0}
 
@@ -300,7 +303,13 @@ def run_metrics(
                 for a in m.get("attach", []):
                     r = roles.get(str(a["role_ref"]))
                     mine = play.get(str(r.get("archetype")), "") if r else ""
-                    if r and area and mine and mine not in ("executive", area):
+                    if (
+                        r
+                        and area
+                        and mine
+                        and mine != "executive"
+                        and area not in AREAS_FOR.get(mine, {mine})
+                    ):
                         odd.append(f"{m['name']} ({area}) for {r['title']} ({mine})")
             probes.append(
                 _probe(
@@ -367,6 +376,39 @@ def implausible_levels(out: dict[str, Any]) -> list[str]:
                     "the measure out and list it under skipped with that reason."
                 )
     return found
+
+
+def level_checks(
+    plan: dict[str, Any], dry_runs: dict[str, Any], row_cap: int, spread_max: float
+) -> tuple[list[str], list[str]]:
+    """(errors, warnings) from the dry runs: a shared alert level across entities of very different
+    size is refused (the big ones always breach it: a warehouse against a shop), and a measure that
+    needs more rows than the workspace reads would have entities cut off the end of its list."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    for m in plan.get("metrics", []):
+        dry = dry_runs.get(str(m.get("template"))) or {}
+        spread = dry.get("p90_over_median_latest")
+        shared = [
+            a for a in m.get("attach", []) if (a.get("threshold") or {}).get("kind") in LEVEL_KINDS
+        ]
+        if spread and shared and float(spread) > spread_max:
+            errors.append(
+                f"{m['name']}: entities differ in size by {float(spread):.1f}x (the largest tenth "
+                "over the median), so one shared alert level would always flag the big ones. "
+                "Use no level (trend only) or a fixed one."
+            )
+        fit = dry.get("rows_needed_vs_workspace_cap") or {}
+        if fit and not fit.get("fits", True):
+            warnings.append(
+                f"{m['name']} needs {int(fit.get('rows', 0)):,} rows but this workspace reads at "
+                f"most {row_cap:,}: the entities at the end of its list would be cut off. Raise "
+                "the row limit in Rules, or narrow the measure."
+            )
+    return errors, warnings
+
+
+LEVEL_KINDS = ("percentile", "median_multiple")
 
 
 def area_templates(offered: dict[str, str]) -> dict[str, list[str]]:

@@ -88,7 +88,7 @@ METRICS = Step(
     "metrics_run", "Run the metrics",
     "Runs every metric on the customer's data through their semantic view and stores the numbers.",
     reads=("role_metric", "metric", "archetype_mapping", "warehouse_connection"),
-    writes=("metric_snapshot", "run_step"), timeout_s=900,
+    writes=("metric_snapshot", "run_step"), timeout_s=3600,
     on_error="fail_run", failure="The whole run is marked failed and no role runs.",
 )  # fmt: skip
 SIGNALS = Step(

@@ -1,8 +1,10 @@
 """The weekly pipeline behind /internal/*. Phase A (warehouse) runs once per tenant; phase B
 (detect -> prompt -> llm -> ingest) runs per role node and never touches the warehouse."""
 
+import asyncio
 import uuid
 from collections import defaultdict
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -24,7 +26,7 @@ from app.domain.card_validation import (
     validate,
 )
 from app.domain.cards import Ranked, plan_storage, score
-from app.domain.detection import MetricInfo, Point, detect
+from app.domain.detection import MetricInfo, Point, detect, floor_for
 from app.domain.filtering import select_signals
 from app.domain.llm import validate_choice
 from app.domain.outcomes import clamp_window
@@ -116,6 +118,13 @@ async def _mapping_health(
         return {"status": "unknown", "archetypes": [], "error": str(exc)[:300]}
 
 
+def entity_label(value: Any) -> str:
+    """What a card calls an entity. Sales with no store (or a PO with no supplier) are a group of
+    their own, not a store called "None"."""
+    text = "" if value is None else str(value).strip()
+    return text if text and text.lower() not in ("none", "null") else "Not recorded"
+
+
 async def run_metrics(
     tenant_id: uuid.UUID, run_id: uuid.UUID, warehouse: WarehouseClient | None = None
 ) -> dict[str, Any]:
@@ -149,7 +158,25 @@ async def run_metrics(
                 ])  # fmt: skip
 
         done, failed, truncated, seconds = 0, [], [], 0.0
-        for metric in metrics:  # back to back, so the warehouse resumes once
+        gate = asyncio.Semaphore(max(1, rules.run_parallel_queries))
+        # A retry carries on where the last try stopped: a metric stored already is not read again.
+        async with tenant_tx("service", tenant_id) as s:
+            stored = set(
+                (
+                    await s.scalars(
+                        select(MetricSnapshot.metric_id).where(MetricSnapshot.run_id == run_id)
+                    )
+                ).all()
+            )
+
+        async def read_one(metric: Any) -> tuple[Any, float | None, str | None, bool]:
+            """Query one metric and store its snapshot: (metric, seconds, error, truncated)."""
+            if metric.id in stored:
+                return metric, 0.0, None, False
+            async with gate:
+                return await _read_metric(metric)
+
+        async def _read_metric(metric: Any) -> tuple[Any, float | None, str | None, bool]:
             tpl = templates[metric.id]
             tag = f"formada:{tenant_id}:{run_id}:{metric.key}"
             try:
@@ -167,16 +194,14 @@ async def run_metrics(
                     warehouse, conn, tpl, maps, params, tag, rules
                 )
             except Exception as exc:  # one metric failing must not stop the others
-                failed.append({"metric": metric.key, "error": str(exc)[:500]})
                 log.warning("metric.failed", metric=metric.key, error=str(exc)[:300])
-                continue
+                return metric, None, str(exc)[:500], False
 
             if result.truncated:  # rows beyond the cap were dropped: series may be incomplete
-                truncated.append(metric.key)
                 log.warning("metric.truncated", metric=metric.key, row_cap=rules.query_row_cap)
             series: dict[str, list[dict[str, Any]]] = defaultdict(list)
             for r in result.rows:
-                series[str(r["entity"])].append(
+                series[entity_label(r["entity"])].append(
                     {"week": r["period_start"], "value": r["value"], "n": r.get("n")}
                 )
             latest = [pts[-1]["value"] for pts in series.values() if pts]
@@ -200,8 +225,19 @@ async def run_metrics(
                     .where(Run.id == run_id)
                     .values(query_seconds=Run.query_seconds + q_seconds)
                 )
+            return metric, q_seconds, None, bool(result.truncated)
+
+        # The metrics do not depend on each other, so a few are read at the same time.
+        for metric, q_seconds, error, was_truncated in await asyncio.gather(
+            *(read_one(m) for m in metrics)
+        ):
+            if error is not None:
+                failed.append({"metric": metric.key, "error": error})
+                continue
+            if was_truncated:
+                truncated.append(metric.key)
             done += 1
-            seconds += q_seconds
+            seconds += q_seconds or 0.0
 
         if not done:
             raise RuntimeError(f"all {len(failed)} metrics failed: {failed}")
@@ -284,6 +320,32 @@ def snapshot_inputs(
     return series, drivers_by_entity, exposure
 
 
+async def role_floor(s: Any, role_id: uuid.UUID, rules: Any) -> float:
+    """The smallest problem, in money, worth a card for this role (more for managers)."""
+    role = await s.get(RoleNode, role_id)
+    archetype = (
+        await s.scalar(select(RoleArchetype).where(RoleArchetype.key == role.role_archetype_key))
+        if role is not None
+        else None
+    )
+    return floor_for(((archetype.definition if archetype else None) or {}).get("level"), rules)
+
+
+async def why_quiet(
+    s: Any, tenant: Tenant, run_id: uuid.UUID, role_id: uuid.UUID, rules: Any
+) -> str:
+    """Why a role got no signal, in plain words: nothing moved, or findings too small."""
+    floor = await role_floor(s, role_id, rules)
+    found, _ = await detect_role(s, tenant, run_id, role_id, replace(rules, min_signal_impact=0.0))
+    if not found:
+        return "nothing crossed an alert level or moved against its usual level"
+    best = max(d.signal.est_impact for d in found)
+    return (
+        f"{len(found)} finding(s), all below this role's money bar of {floor:,.0f} "
+        f"(the largest is worth {best:,.0f})"
+    )
+
+
 async def detect_role(
     s: Any,
     tenant: Tenant,
@@ -295,6 +357,7 @@ async def detect_role(
     """Detection and filtering for one role on a run's snapshots, with no writes. The console's
     preview passes `patch` (role_metric id -> weight/threshold) to try numbers before saving."""
     patch = patch or {}
+    rules = replace(rules, min_signal_impact=await role_floor(s, role_id, rules))
     pairs = await repo.role_metrics(s, role_id)
     state = await repo.feedback_state(s, role_id, rules.not_relevant_suppress_days)
     drafts, snapshot_of = [], {}
@@ -382,6 +445,8 @@ async def detect_signals(
             selected=selected,
             suppressed=sum(1 for d in decisions if d.status == "suppressed"),
         )
+        if not decisions:
+            outcome["reason"] = await why_quiet(s, tenant, run_id, role_id, rules)
     return outcome
 
 

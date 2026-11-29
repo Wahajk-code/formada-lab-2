@@ -89,6 +89,13 @@ def breaches(value: float, threshold: float | None, higher_is_better: bool) -> b
     return value < threshold if higher_is_better else value > threshold
 
 
+def floor_for(level: str | None, rules: RulesConfig) -> float:
+    """The smallest impact worth a card for a role of this level: the floor, times a multiple for
+    managers and executives (their time is for bigger problems; the people below see the rest)."""
+    multiple = {"executive": rules.executive_impact_multiple, "mid": rules.manager_impact_multiple}
+    return rules.min_signal_impact * multiple.get(str(level), 1.0)
+
+
 def detect_entity(
     metric: MetricInfo,
     entity: str,

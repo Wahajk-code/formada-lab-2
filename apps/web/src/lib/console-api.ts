@@ -1063,6 +1063,8 @@ export const consoleApi = {
     send<{ status: string; step_id: string }>("POST", `/workspaces/${id}/onboarding/discovery/${stepId}/cards/apply`, { changes, note, confirm_large: confirmLarge, unlock }),
   answerQuestion: (id: string, stepId: string, questionId: string, answer: string | null) =>
     send<{ status: string; step_id: string }>("POST", `/workspaces/${id}/onboarding/discovery/${stepId}/questions/answer`, { question_id: questionId, answer }),
+  answerMappingQuestion: (id: string, stepId: string, archetype: string, question: string, answer: string | null) =>
+    send<{ status: string; step_id: string }>("POST", `/workspaces/${id}/onboarding/mapping/${stepId}/questions/answer`, { archetype, question, answer }),
   chat: (id: string) => request<{ turns: Record<string, unknown>[] }>(`/workspaces/${id}/onboarding/chat`),
   appendChat: (id: string, turns: Record<string, unknown>[]) =>
     send<{ saved: number }>("POST", `/workspaces/${id}/onboarding/chat`, { turns }),
