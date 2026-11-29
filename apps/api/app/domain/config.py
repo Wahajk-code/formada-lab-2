@@ -24,6 +24,8 @@ class RulesConfig:
     note_min_history_weeks: int = 6
     # A number that may be a data problem ranks below real ones (domain/filtering.py)
     note_score_factor: float = 0.25
+    # An item always past its limit raises a signal only when it has moved this much from its own usual level
+    threshold_move_pct: float = 10.0
     control_total_tolerance_pct: float = 1.0
     backtest_noisy_week_pct: float = 60.0
     backtest_lead_weeks: int = 4
@@ -139,6 +141,7 @@ SCHEMA: dict[str, Setting] = {
     "card_expiry_days": Setting("cards", "Card expiry", "Open cards without action expire after this many days.", 7, 120, "days"),
     "note_days_over": Setting("cards", "Duration that needs a check", "A duration in days above this gets a note on its card to check that the dates behind it are actual dates.", 30, 730, "days"),
     "note_jump_ratio": Setting("cards", "Jump that needs a check", "A number this many times above (or one over this many times below) its usual level gets a note on its card to confirm it at the source, since such jumps are often a data problem.", 1.5, 20.0, "x"),
+    "threshold_move_pct": Setting("detection", "Move that counts past a limit", "An item that is always past its alert limit is not news. It raises a signal only when it has moved at least this much from its own usual level, or when it newly crosses the limit. 0 means every week past the limit raises one.", 0.0, 200.0, "%"),
     "note_score_factor": Setting("cards", "Rank of a doubtful number", "A number that code finds hard to believe (a jump of many times, over 100%, an impossible delay) counts for this share of its money when cards are ranked, so a likely data problem does not take the top place. 1 means no discount.", 0.05, 1.0, "x"),
     "note_min_history_weeks": Setting("cards", "History that needs a note", "A card based on fewer weeks of history than this says so.", 2, 52, "weeks"),
     "control_total_tolerance_pct": Setting("cards", "Control total tolerance", "How far our number may be from a figure the client gave us before it counts as not matching, as a percentage of their figure.", 0.0, 20.0, "%"),
@@ -207,6 +210,7 @@ SIMPLE: dict[str, str] = {
     "rollup_top_n": "How many of their team's cards a manager also sees.",
     "note_days_over": "How long a duration may be before its card says to check the dates.",
     "note_jump_ratio": "How many times its usual level a number may jump before its card says to check the data.",
+    "threshold_move_pct": "How far from its own usual level an item past its limit must move before it raises a signal.",
     "note_score_factor": "How much of its money a doubtful number keeps when cards are ranked.",
     "note_min_history_weeks": "Cards built on less history than this say so.",
     "control_total_tolerance_pct": "How close our numbers must be to the client's own control totals.",

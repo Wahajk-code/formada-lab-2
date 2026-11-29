@@ -130,7 +130,14 @@ def detect_entity(
     # A threshold is a standing condition: it fires whatever the trend (e.g. overstock that is
     # slowly improving is still overstock). The z-score and week-over-week kinds need an adverse
     # move, and week-over-week also a level move of at least 1 sd (filters cadence noise).
-    if breaches(current.value, metric.threshold, metric.higher_is_better):
+    # A limit set from peers (a percentile) is crossed every week by the same few items. That is
+    # their normal, not news. A breach counts when the item newly crossed the limit, or when it has
+    # clearly moved from its own usual level (worse, or better but still past the limit).
+    over_now = breaches(current.value, metric.threshold, metric.higher_is_better)
+    usual_over = breaches(baseline, metric.threshold, metric.higher_is_better)
+    worse_pct = abs(delta) / abs(baseline) * 100 if baseline else (100.0 if delta else 0.0)
+    standing_ok = worse_pct >= rules.threshold_move_pct
+    if over_now and (not usual_over or standing_ok or rules.threshold_move_pct <= 0):
         kinds.append("threshold")
     if (
         adverse
