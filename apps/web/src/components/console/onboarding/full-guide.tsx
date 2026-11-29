@@ -153,7 +153,7 @@ function IssueDecision({ q, ctx }: { q: any; ctx: CardCtx }) {
       )}
       {now?.note && status !== "open" && (
         <small className="rv-muted">
-          {now.note} · {now.by}
+          {now.note} · {String(now.by ?? "").replace(/^staff:/, "")}
         </small>
       )}
       {error && <small role="alert">{error}</small>}

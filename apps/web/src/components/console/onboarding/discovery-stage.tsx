@@ -110,6 +110,7 @@ type TableRow = {
 function factList(guide: OnboardingGuide | null): { id: string; label: string }[] {
   if (!guide) return [];
   const found: { id: string; label: string }[] = [];
+  found.push({ id: "f:benchmark", label: "Does the AI have the right context? (checked by code)" });
   if ((guide.time_profile?.dates.length ?? 0) > 1) found.push({ id: "f:history", label: "The main table over time" });
   for (const c of guide.categories ?? [])
     if (/audit|source|origin|backfill|carried/i.test(c.column) && c.values.length > 1) found.push({ id: `f:rows:${c.column}`, label: `Where the rows come from (${c.column})` });
@@ -421,6 +422,7 @@ export function DiscoveryStage({
       });
     }
     if (!can) return say("This step cannot be changed right now: it is complete, or it has no open proposal.");
+    if (!ids.length && named.length) return say(`What is attached is measured from the warehouse (a fact), so it cannot be ${cmd === "remove" ? "removed" : `${cmd}ed`}. Attach a card, then send /${cmd} again.`);
     if (!ids.length) return say(`Attach what you want to ${cmd} with @, then send /${cmd} again.`);
     setThinking(true);
     start(async () => {

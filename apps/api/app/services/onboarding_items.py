@@ -491,11 +491,30 @@ def apply_section(
     return data
 
 
+async def _current_of_scan(tenant_id: uuid.UUID, base: OnboardingStep) -> OnboardingStep:
+    """Every edit makes a new version of the proposal, and the old one is superseded. A page (or a
+    second chat command sent a moment after the first) may still hold the id of the version before.
+    That is the same scan, so its changes go to the newest version of it. A page that holds the id
+    of an older SCAN (a full rerun happened since) is still refused."""
+    if base.status != "superseded":
+        return base
+    async with tenant_tx("service", tenant_id) as s:
+        newest = await s.scalar(
+            select(OnboardingStep)
+            .where(OnboardingStep.step == "discovery", OnboardingStep.status == "proposed")
+            .order_by(OnboardingStep.created_at.desc())
+            .limit(1)
+        )
+    if newest is not None and newest.output and newest.input == base.input:
+        return newest
+    return base
+
+
 async def _discovery_base(tenant_id: uuid.UUID, step_id: uuid.UUID, section: str) -> OnboardingStep:
     if section not in SECTIONS:
         raise NotFound(f"discovery section {section}")
     await onboarding_collab.require_team_can_work(tenant_id, "discovery")
-    base = await svc._base(tenant_id, step_id, "discovery")
+    base = await _current_of_scan(tenant_id, await svc._base(tenant_id, step_id, "discovery"))
     if base.status != "proposed":
         raise Conflict("only an open proposal can be edited; run the analysis again first")
     return base
@@ -621,7 +640,7 @@ class CardChanges(BaseModel):
 
 async def _cards_base(tenant_id: uuid.UUID, step_id: uuid.UUID) -> OnboardingStep:
     await onboarding_collab.require_team_can_work(tenant_id, "discovery")
-    base = await svc._base(tenant_id, step_id, "discovery")
+    base = await _current_of_scan(tenant_id, await svc._base(tenant_id, step_id, "discovery"))
     if base.status != "proposed":
         raise Conflict("only an open proposal can be edited; run the analysis again first")
     # An answer made before links were cards gets them here, from the profile it was made from.

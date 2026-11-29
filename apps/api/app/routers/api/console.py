@@ -17,6 +17,7 @@ from app.services import (
     agents,
     ai_lab,
     assistant,
+    chat_eval,
     console,
     console_ai,
     custom_metrics,
@@ -461,6 +462,22 @@ async def run_stability(tenant_id: uuid.UUID, body: ReplayIn, staff: Evaluator) 
 async def run_regression(tenant_id: uuid.UUID, body: ReplayIn, staff: Evaluator) -> dict[str, Any]:
     """Replay a prompt version on the input of the step's approved answer. One AI call."""
     return await validation.regression_test(staff.actor, tenant_id, body.step, body.version)
+
+
+class ChatEvalIn(BaseModel):
+    versions: list[int] = Field(min_length=1, max_length=3)
+    cases: list[str] | None = None  # case ids; none means all of them
+
+
+@router.post("/workspaces/{tenant_id}/validation/chat-eval")
+async def run_chat_eval(tenant_id: uuid.UUID, body: ChatEvalIn, staff: Evaluator) -> dict[str, Any]:
+    """Ask the fixed chat questions on this workspace's own context and score the answers by code.
+    One AI call per question and version, so it costs money (the model is the agent's setting)."""
+    cases = chat_eval.load_cases()
+    if body.cases:
+        cases = [c for c in cases if c["id"] in body.cases]
+    outcome = await chat_eval.run(tenant_id, body.versions, cases)
+    return {**outcome, "report": chat_eval.report(outcome)}
 
 
 @router.post("/workspaces/{tenant_id}/validation/card-writer")

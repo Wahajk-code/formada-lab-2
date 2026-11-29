@@ -12,12 +12,13 @@ from typing import Any
 
 import yaml
 
+from app.core.settings import get_settings
 from app.domain import chat_eval as ev
 from app.domain import discovery_cards as dc
 from app.domain.llm import estimated_cost
 from app.services import assistant
 
-CASES_FILE = Path(__file__).resolve().parents[4] / "catalog" / "evals" / "workspace_assistant.yaml"
+CASES_FILE = Path(get_settings().catalog_dir) / "evals" / "workspace_assistant.yaml"
 CHARS_PER_TOKEN = 4  # a rough rule for English and JSON text, enough for a cost estimate
 EXPECTED_OUTPUT_TOKENS = 400
 

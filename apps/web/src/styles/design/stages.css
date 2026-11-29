@@ -1070,3 +1070,13 @@ button.rv-tile { width: 100%; text-align: left; font: inherit; color: inherit; c
 .turn-composer { display: grid; gap: 6px; margin-top: 8px; padding: 10px; border: 1px solid var(--fd-border); border-radius: 12px; background: var(--fd-white); }
 .turn-composer textarea { width: 100%; min-height: 70px; padding: 8px 10px; border: 1px solid var(--fd-border); border-radius: 9px; font: inherit; font-size: 13px; resize: vertical; }
 .turn-composer small { color: var(--fd-secondary); }
+
+/* ---- fixes found by looking at the page ---- */
+/* The clickable label inside a chip is not the 18px remove button the chip rule styles. */
+.mention-chip button.chip-jump, .turn-attached .mention-chip button.chip-jump { display: inline-flex; align-items: center; width: auto; height: auto; padding: 0; border-radius: 6px; place-items: initial; background: transparent; font: inherit; color: inherit; text-align: left; }
+.mention-chip button.chip-jump:hover { background: transparent; text-decoration: underline; }
+.mention-chip { max-width: 100%; }
+/* The confirmation dialog sits in the middle of the screen. */
+dialog.confirm-dialog { position: fixed; inset: 0; margin: auto; height: fit-content; max-height: calc(100vh - 32px); overflow: auto; }
+/* The slash menu shows every command without scrolling. */
+.mention-picker:has(.slash-name) { max-height: min(420px, 60vh); }
