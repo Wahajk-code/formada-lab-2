@@ -81,7 +81,7 @@ async def measure(
                         **{k: v.get("default") for k, v in tpl.params_schema.items()},
                         **metric.params,
                         "period_end": due.on,
-                        "row_cap": rules.query_row_cap,
+                        "row_cap": rules.query_row_cap + 1,  # one more, to see a cut-off
                     }
                     result = await warehouse.query(
                         conn, sql, params,

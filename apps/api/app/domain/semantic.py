@@ -22,7 +22,7 @@ REF = re.compile(r"\b([A-Za-z_][\w$]*)\.([A-Za-z_][\w$]*)\b")
 KEYWORDS = {"dimensions", "metrics", "facts", "where"}
 
 MAX_DIMS_PER_TABLE = 90  # tables that carry metrics (the facts)
-MAX_DIMS_LOOKUP = 16  # lookup tables: enough to see what they describe
+MAX_DIMS_LOOKUP = 60  # lookup tables, names only: a hidden field gets guessed and refused
 # Fields that identify, name or date a record come first, so a cap never hides a key.
 LIKELY_KEY = re.compile(
     r"(^|_)(ID|NAME|NUMBER|SKU|CODE|DATE|STATUS|TYPE|CHANNEL|ETA|LINE|QUANTITY|COST|RATE)($|_)"
@@ -312,6 +312,29 @@ def fill_sql(
     )
 
 
+def measure_sql(
+    database: str, view: str, table: str, date_dim: str, dims: Sequence[str], measure: str
+) -> str:
+    """`range_sql` and `fill_sql` in one read: first and last date, how many dates, and over the
+    last 30 days the rows and how many have each field filled. A big sales fact costs a minute or
+    two of compile whatever it asks, so this is half the cost of asking twice."""
+    check_ident(date_dim)
+    cols = "".join(f", {check_ident(n)} as k{i}" for i, n in enumerate(dims))
+    fields = "".join(f", {_ref(table, n)}" for n in dims)
+    recent = "t.d >= dateadd('day', -30, m.mx)"
+    counts = "".join(
+        f", count_if({recent} and t.k{i} is not null) as f{i}" for i in range(len(dims))
+    )
+    return (
+        f"with t as (select {check_ident(date_dim)} as d{cols} "
+        f"from semantic_view({view_from(database, view)} dimensions "
+        f"{_ref(table, date_dim)}{fields} metrics {_ref(table, measure)})), "
+        "m as (select max(d) as mx from t) "
+        "select min(t.d) as first_date, max(t.d) as last_date, count(distinct t.d) as dates, "
+        f"count_if({recent}) as n{counts} from t cross join m"
+    )
+
+
 def _iso_date(value: str) -> str:
     if not re.match(r"^\d{4}-\d{2}-\d{2}", value):
         raise ValueError(f"not a date: {value!r}")
@@ -342,6 +365,8 @@ CATEGORY_NAME = re.compile(
     re.IGNORECASE,
 )
 CATEGORY_LIMIT = 12
+# The fields a mapping cannot be written without: their codes are listed before any other.
+CATEGORY_FIRST = re.compile(r"CHANNEL|LOCATION_?TYPE", re.IGNORECASE)
 
 
 def category_picks(
@@ -349,7 +374,10 @@ def category_picks(
 ) -> list[dict[str, str]]:
     """The code-list fields of the customers' views worth listing: each with the table that holds it
     and a measure to read it with (its own table's, else the view's first fact). The mapper cannot
-    write a rule for `channel` or `location kind` without seeing the codes the customer uses."""
+    write a rule for `channel` or `location kind` without seeing the codes the customer uses.
+
+    Channel and location-type fields come first, then fields of the fact tables, so a view with
+    many wide lookup tables can never push the sales channel out of the list."""
     picks: list[dict[str, str]] = []
     for v in views:
         tables = [t for t in v.get("tables", []) if t.get("dimensions") is not None]
@@ -377,6 +405,18 @@ def category_picks(
                             "measure": measure,
                         }
                     )
+    facts_of = {
+        (str(v["view"]), str(t["table"]))
+        for v in views
+        for t in v.get("tables", [])
+        if t.get("metrics")
+    }
+    picks.sort(  # stable: the views' own order is kept within each rank
+        key=lambda p: (
+            not CATEGORY_FIRST.search(p["column"]),
+            (p["view"], p["table"]) not in facts_of,
+        )
+    )
     return picks[:limit]
 
 

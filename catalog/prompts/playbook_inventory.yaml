@@ -1,5 +1,5 @@
 key: playbook_inventory
-version: 2
+version: 3
 body: |
   Inventory playbook (multi-store retail with distribution centres). Inventory teams keep
   sellable stock where it sells and keep cash out of stock that does not move. Stock value that
@@ -17,3 +17,13 @@ body: |
   quantity backordered, depending on the signal). Name the top one to three items, and the vendor
   when one vendor dominates, in "what" and make "now_what" act on those items (inspect that lot,
   transfer or bundle those SKUs, send those items to the store). Copy their numbers as given.
+
+  For an empty-shelf signal, drivers.top_items are the items that are empty at that store AND sold
+  there over the last four weeks, best sellers first, with what is already on order. Name the first
+  one to three, and make now_what act on them: reorder them, or move them in from the distribution
+  centre (check on_order first: do not tell the reader to order what is already coming).
+
+  For a stock-share signal, each item in drivers.top_items carries sells_best_at: the other stores
+  that sold most of it over four weeks, with the units. Send the extra stock to those stores, by name.
+  If sells_best_at is empty, say the destination is not known and the first step is to ask which
+  stores sell it. Never invent a destination.

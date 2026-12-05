@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.filtering import RoleFeedbackState
@@ -20,12 +21,14 @@ from app.models import (
     LlmCallLog,
     Metric,
     MetricSnapshot,
+    OnboardingStep,
     PromptTemplate,
     RoleMetric,
     RoleNode,
     Signal,
     SqlTemplate,
     WarehouseConnection,
+    WarehouseStage,
 )
 
 
@@ -199,3 +202,55 @@ async def latest_call(
         .limit(1)
     )
     return result
+
+
+async def stored_result(s: AsyncSession, shape: str, source_key: str, now: datetime) -> str | None:
+    """The query id remembered for exactly this SQL, while it is still trusted (ADR 0040)."""
+    return await s.scalar(
+        select(WarehouseStage.query_id).where(
+            WarehouseStage.shape == shape,
+            WarehouseStage.source_key == source_key,
+            WarehouseStage.expires_at > now,
+        )
+    )
+
+
+async def save_stored_result(
+    s: AsyncSession,
+    tenant_id: uuid.UUID,
+    shape: str,
+    source_key: str,
+    query_id: str,
+    rows: int,
+    expires_at: datetime,
+) -> None:
+    values = {"query_id": query_id, "row_count": rows, "expires_at": expires_at}
+    await s.execute(
+        insert(WarehouseStage)
+        .values(tenant_id=tenant_id, shape=shape, source_key=source_key, **values)
+        .on_conflict_do_update(constraint="uq_warehouse_stage_source", set_=values)
+    )
+
+
+async def unit_value_bases(s: AsyncSession) -> dict[str, str]:
+    """Metric key -> what its money rate means, from the metrics plan the team approved."""
+    row = await s.scalar(
+        select(OnboardingStep)
+        .where(OnboardingStep.step == "metrics", OnboardingStep.status == "approved")
+        .order_by(OnboardingStep.created_at.desc())
+        .limit(1)
+    )
+    metrics = (row.output or {}).get("metrics", []) if row is not None else []
+    return {m["key"]: m["unit_value_basis"] for m in metrics if m.get("unit_value_basis")}
+
+
+async def run_snapshots(
+    session: AsyncSession, run_id: uuid.UUID
+) -> Sequence[tuple[Metric, MetricSnapshot]]:
+    """Every measure of a run with its snapshot: what else moved for the same item."""
+    rows = await session.execute(
+        select(Metric, MetricSnapshot)
+        .join(MetricSnapshot, MetricSnapshot.metric_id == Metric.id)
+        .where(MetricSnapshot.run_id == run_id)
+    )
+    return [(m, snap) for m, snap in rows.all()]

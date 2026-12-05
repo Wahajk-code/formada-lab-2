@@ -11,6 +11,7 @@ import type { RunDetail } from "@/lib/console-api";
 
 const STEP_WORDS: Record<string, string> = {
   metrics_run: "Read the warehouse and ran the calculations",
+  trial_prepare: "Took the saved numbers back to an earlier week",
   signals_detect: "Looked for problems",
   prompt_build: "Prepared the card writer's brief",
   llm_generate: "AI wrote the cards",
@@ -52,6 +53,7 @@ export function TrialPanel({
   roleCount,
   can,
   currency,
+  onReviewed,
 }: {
   workspaceId: string;
   runId: string | null;
@@ -59,6 +61,7 @@ export function TrialPanel({
   roleCount: number;
   can: boolean;
   currency: string;
+  onReviewed?: () => void;
 }) {
   const router = useRouter();
   const [run, setRun] = useState<RunDetail | null>(null);
@@ -171,7 +174,7 @@ export function TrialPanel({
               {run.cards.map((c, i) => (
                 <div key={c.id}>
                   <CardDetail card={c} open={i === 0} />
-                  <TrialCardReview workspaceId={workspaceId} card={c} can={can} />
+                  <TrialCardReview workspaceId={workspaceId} card={c} can={can} onReviewed={onReviewed} />
                 </div>
               ))}
             </div>

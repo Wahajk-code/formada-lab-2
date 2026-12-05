@@ -49,7 +49,7 @@ class Ports:
 
 
 def real_ports() -> Ports:
-    from app.services import digest, idempotency, ops, outcomes, pipeline, validation
+    from app.services import digest, idempotency, ops, outcomes, pipeline, trial_rounds, validation
     from app.services import feedback as feedback_service
     from app.services import runs as run_service
 
@@ -68,6 +68,7 @@ def real_ports() -> Ports:
         fail_step=run_service.fail_step,
         tenant_step={
             "metrics_run": pipeline.run_metrics,
+            "trial_prepare": trial_rounds.prepare,
             "daily_plan": pipeline.daily_plan,
             "outcomes_measure": outcomes.measure,
             "rollup": pipeline.rollup,
@@ -192,6 +193,12 @@ async def _steps(
         _, err = await _tenant_step(ports, "metrics_run", tenant_id, run_id)
         if err is not None:
             return await _fail(ports, tenant_id, run_id, f"metrics phase failed: {err}")
+    elif flow.key == "trial":
+        prep, err = await _tenant_step(ports, "trial_prepare", tenant_id, run_id)
+        if err is not None:
+            return await _fail(ports, tenant_id, run_id, f"trial round failed: {err}")
+        if (prep or {}).get("status") != "ok":  # no week left: close the run with no cards
+            return await _finish(ports, tenant_id, run_id)
     elif flow.key == "remeasure":
         _, err = await _tenant_step(ports, "outcomes_measure", tenant_id, run_id)
         if err is not None:

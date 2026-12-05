@@ -5,6 +5,7 @@ All slots are in the tenant's time zone (spec: workflows; ADR 0034):
   daily_check  daily 05:00, not Monday WF2 (Monday has the full weekly run)
   remeasure    daily 06:00             WF3
   digest       Monday 08:00            WF4
+  trial        daily 07:00             trial rounds, while a workspace is in trial (ADR 0052)
 """
 
 import uuid
@@ -18,6 +19,7 @@ WEEKLY_RUN_TIME = time(5, 0)
 DAILY_CHECK_TIME = time(5, 0)
 REMEASURE_TIME = time(6, 0)
 DIGEST_TIME = time(8, 0)
+TRIAL_TIME = time(7, 0)
 SCHEDULED_TYPES = ("weekly", "daily_check", "remeasure", "digest")
 
 
@@ -41,6 +43,8 @@ def current_slot(kind: str, now: datetime, timezone: str) -> datetime | None:
         return weekly_slot(now, timezone, DIGEST_TIME)
     if kind == "remeasure":
         return daily_slot(now, timezone, REMEASURE_TIME)
+    if kind == "trial":
+        return daily_slot(now, timezone, TRIAL_TIME)
     if kind == "daily_check":
         slot = daily_slot(now, timezone, DAILY_CHECK_TIME)
         return None if slot.weekday() == WEEKLY_RUN_WEEKDAY else slot

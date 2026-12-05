@@ -108,6 +108,11 @@ def run_now(tenant_id: uuid.UUID) -> None:
     runner.launch("weekly", trigger="manual", tenant_id=tenant_id)
 
 
+def trial_round_now(tenant_id: uuid.UUID) -> None:
+    """Send more cards: one trial round for one workspace, now (ADR 0052)."""
+    runner.launch("trial", trigger="manual", tenant_id=tenant_id)
+
+
 def on_feedback(tenant_id: uuid.UUID, feedback_id: uuid.UUID) -> None:
     """Someone gave feedback: compile it into proposed rules now rather than tonight."""
     if get_settings().scheduler_enabled:

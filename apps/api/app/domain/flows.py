@@ -105,7 +105,7 @@ PROMPT = Step(
 )  # fmt: skip
 LLM = Step(
     "llm_generate", "Write the cards",
-    "The AI writes ranked cards from the signals. It sees numbers only, never rows.",
+    "The AI writes ranked cards from the signals, a second AI checks each one and has failed ones written again. Both see numbers only, never rows.",
     scope="role", reads=("run_step",), writes=("llm_call_log", "run_step"), ai=True, timeout_s=300,
     skips="No prompt was built: this role ends quietly.", failure="This role is marked failed. Other roles carry on.",
 )  # fmt: skip
@@ -169,6 +169,14 @@ HEALTH = Step(
     timeout_s=300, on_error="log", failure="Logged.",
 )  # fmt: skip
 
+TRIAL_PREPARE = Step(
+    "trial_prepare", "Pick an earlier week",
+    "Copies the saved numbers of the latest full run and cuts them back to the newest week not written yet. No warehouse read.",
+    reads=("run", "metric_snapshot"), writes=("metric_snapshot", "run"),
+    on_error="fail_run", skips="Every recent week has had its round: the run closes with no cards.",
+    failure="The run is marked failed.",
+)  # fmt: skip
+
 # ---- the flows ----------------------------------------------------------------------------------
 
 WEEKLY = Flow(
@@ -205,6 +213,13 @@ FEEDBACK = Flow(
     (ALL_TENANTS, COMPILE),
     window=timedelta(hours=3), also="Right after someone gives feedback",
 )  # fmt: skip
+TRIAL = Flow(
+    "trial", "Trial rounds",
+    "Every morning while a workspace is in its trial: a new set of cards for our reviewer, written for an earlier week from the numbers already read.",
+    Schedule(10, note="Due 07:00 in the workspace's time zone, trial workspaces only"),
+    (DUE, CREATE_RUN, TRIAL_PREPARE, SIGNALS, PROMPT, LLM, INGEST, ROLLUP, FINISH),
+    run_type="trial", also="Send more cards from the trial step",
+)  # fmt: skip
 HEALTH_FLOW = Flow(
     "health", "Health check",
     "Every hour: close stuck runs, count failures, watch warehouse credit use.",
@@ -213,7 +228,7 @@ HEALTH_FLOW = Flow(
 )  # fmt: skip
 
 FLOWS: dict[str, Flow] = {
-    f.key: f for f in (WEEKLY, DAILY, REMEASURE, DIGEST_FLOW, FEEDBACK, HEALTH_FLOW)
+    f.key: f for f in (WEEKLY, DAILY, REMEASURE, TRIAL, DIGEST_FLOW, FEEDBACK, HEALTH_FLOW)
 }
 STEPS: dict[str, Step] = {s.key: s for f in FLOWS.values() for s in f.steps}
 RUN_FLOWS = tuple(k for k, f in FLOWS.items() if f.run_type)

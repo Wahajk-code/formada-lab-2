@@ -895,6 +895,27 @@ export type LabTestResult = {
   by: string;
 };
 
+export type TrialBoard = {
+  reviewed: number;
+  actionable: number;
+  actionable_pct: number | null;
+  target_pct: number;
+  met: boolean;
+  verdicts: Record<string, number>;
+  reasons: Record<string, number>;
+  misses_from_engine: number;
+  misses_from_words: number;
+  by_metric: { metric: string; reviewed: number; actionable: number; verdicts: Record<string, number> }[];
+};
+
+export type TrialReviews = {
+  scoreboard: TrialBoard;
+  rounds: { run_id: string; type: string; week: string; started_at: string; cards: number; reviewed: number; actionable_pct: number | null }[];
+  verdicts: Record<string, string>;
+  reasons: Record<string, string>;
+  reviews: { card_id: string | null; run_id: string | null; role: string; metric_key: string | null; verdict: string; reasons: string[]; note: string | null; title: string | null; reviewer: string; at: string }[];
+};
+
 export const consoleApi = {
   me: () => request<StaffMe>("/me"),
   overview: () => request<Overview>("/overview"),
@@ -903,6 +924,10 @@ export const consoleApi = {
     request<RunDetail>(`/workspaces/${id}/runs/${runId}`),
   rateTrialCard: (id: string, cardId: string, rating: string, note: string) =>
     send<{ status: string; rating: string; rule_id: string | null; message: string }>("POST", `/workspaces/${id}/trial/cards/${cardId}/rate`, { rating, note }),
+  reviewTrialCard: (id: string, cardId: string, verdict: string, reasons: string[], note: string) =>
+    send<{ status: string; verdict: string; rule_id: string | null; message: string }>("POST", `/workspaces/${id}/trial/cards/${cardId}/review`, { verdict, reasons, note }),
+  trialReviews: (id: string) => request<TrialReviews>(`/workspaces/${id}/trial/reviews`),
+  trialRound: (id: string) => send("POST", `/workspaces/${id}/trial/round`),
   rewriteTrialCard: (id: string, cardId: string, instruction: string) =>
     send<{ status: string; card: { id: string; title: string }; model: string }>("POST", `/workspaces/${id}/trial/cards/${cardId}/rewrite`, { instruction }),
   runNow: (id: string) => send("POST", `/workspaces/${id}/run`),

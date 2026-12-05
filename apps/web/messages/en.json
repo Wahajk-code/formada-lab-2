@@ -97,7 +97,11 @@
       "zscore": "Sustained shift",
       "threshold": "Threshold breach",
       "wow_change": "Week-over-week jump",
-      "runout": "Run-out risk"
+      "runout": "Run-out risk",
+      "event_shift": "Change in latest orders",
+      "outlier": "Far from its peers",
+      "late_open": "Orders open too long",
+      "stuck": "Stock stuck for months"
     },
     "viewing": "Viewing",
     "driverLabels": {
@@ -219,7 +223,11 @@
       "zscore": "Recent weeks far from the 13-week baseline",
       "threshold": "Past the threshold set on the role",
       "wow_change": "Big move since last week",
-      "runout": "Stock runs out before resupply"
+      "runout": "Stock runs out before resupply",
+      "event_shift": "Latest orders far from the ones before",
+      "outlier": "Far worse than the typical item for weeks",
+      "stuck": "Stock held for months",
+      "late_open": "Value still open from old orders"
     },
     "quality": "Card quality, 90 days",
     "qualityHint": "What happened to the cards each role was shown",
@@ -250,7 +258,11 @@
       "zscore": "Sustained shift: the mean of the recent weeks is more than 2 standard errors from the baseline, on the bad side, and most recent weeks agree.",
       "threshold": "Threshold breach: the latest value is past the threshold set on this role. It fires whatever the trend.",
       "wow_change": "Week-over-week jump: a move of 15% or more since last week, confirmed by a level change of at least 1 standard deviation.",
-      "runout": "Run-out risk: stock runs out before the next resupply."
+      "runout": "Run-out risk: stock runs out before the next resupply.",
+      "event_shift": "Change in latest orders: each of the item's latest values is clearly worse than its usual level from the orders before.",
+      "stuck": "Stock stuck for months: an amount (in quarantine, on hold) has sat there for months. Decide to release, return or write it off.",
+      "outlier": "Far from its peers: the item has been much worse than the typical item in most recent weeks.",
+      "late_open": "Orders open too long: value is still open from orders placed long ago. It may be late, or a line nobody closed."
     },
     "kindUnknown": "Detected by the weekly rules.",
     "role": "Role",
@@ -1231,7 +1243,12 @@
       "percent": "{metric} of {value} is above 100%, which cannot be right. Check the source.",
       "jump_up": "{metric} is {ratio} times its usual level. A change this big is often a data problem (per case read as per item, rows loaded twice). Confirm it at the source first.",
       "jump_down": "{metric} is about 1/{ratio} of its usual level. A change this big is often a data problem (per case read as per item, rows loaded twice). Confirm it at the source first.",
-      "history": "Based on only {weeks} weeks of history, so 'usual' is not well established."
+      "history": "Based on only {weeks} weeks of history, so 'usual' is not well established.",
+      "weeks": "{metric} of {value} weeks is hard to believe: it means stock that almost never sells. Check the source, and whether the item is still sold.",
+      "capped": "{metric} is at {value}, the most this measure can show. The real figure is higher, so it is not a measurement. Confirm it at the source first.",
+      "capped_usual": "{metric} was usually at {value}, the most this measure can show, so its usual level is not a measurement and the size of the move is unknown. Judge the current level on its own.",
+      "open_out_of_scale": "{metric}: {value} is still open from one order week, {ratio} times what this supplier or account usually has open for an order week. That is more likely a line nobody closed, or a data error, than a late delivery. Check the order lines at the source first.",
+      "stopped": "{metric} is at zero after a normal level. An item that stops at once has more often stopped reporting (a closed channel or location, a mapping change) than collapsed. Check at the source first."
     },
     "whyTitle": "Why you are seeing this",
     "why": {

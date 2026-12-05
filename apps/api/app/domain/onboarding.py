@@ -1023,6 +1023,7 @@ class TemplateInfo:
     archetypes: frozenset[str]
     params: dict[str, dict[str, Any]]
     exposure: str | None = None  # what the template's driver multiplies the gap by
+    acts_through: tuple[str, ...] = ()  # words of the decisions that can act on it
 
 
 # Exposures that are amounts of money: a gap in percentage points times one of these needs a
@@ -1033,12 +1034,21 @@ MONEY_EXPOSURES = frozenset(
 MAX_POINT_RATE = 0.02
 
 
+def owner_cannot_act(words: Sequence[str], decisions: Iterable[str]) -> bool:
+    """True when none of a role's owned decisions is about what the measure is for."""
+    text = " ".join(decisions).lower()
+    return bool(words) and not any(w in text for w in words)
+
+
 def check_metrics(
     out: dict[str, Any],
     templates: dict[str, TemplateInfo],
     mapped: set[str],
     role_refs: set[str],
+    owners: dict[str, dict[str, Any]] | None = None,
 ) -> CheckReport:
+    """`owners`: role ref -> {"title", "decisions"}; a measure whose template names the decisions
+    that can act on it (`acts_through`) must go to a role that owns one."""
     report = CheckReport()
     keys: set[str] = set()
     for m in out.get("metrics", []):
@@ -1083,14 +1093,41 @@ def check_metrics(
         for a in m.get("attach", []):
             if a["role_ref"] not in role_refs:
                 report.errors.append(f"{m['key']}: unknown role {a['role_ref']}")
+            elif owners and tpl.acts_through:
+                mine = owners.get(a["role_ref"]) or {}
+                if owner_cannot_act(tpl.acts_through, mine.get("decisions", [])):
+                    able = [
+                        o["title"]
+                        for o in owners.values()
+                        if not owner_cannot_act(tpl.acts_through, o.get("decisions", []))
+                    ]
+                    report.errors.append(
+                        f"{m['key']}: {mine.get('title', a['role_ref'])} owns no decision that can "
+                        f"act on it (one about: {', '.join(tpl.acts_through)}). Give it to: "
+                        f"{', '.join(able[:4]) or 'nobody; leave it out'}"
+                    )
             if not 0.1 <= a["weight"] <= 3:
                 report.errors.append(f"{m['key']}: weight {a['weight']} outside 0.1-3")
             t = a["threshold"]
-            if t["kind"] == "percentile" and not 50 <= t["value"] <= 99:
-                report.errors.append(f"{m['key']}: percentile {t['value']} outside 50-99")
-            if t["kind"] == "median_multiple" and not 1 < t["value"] <= 10:
-                report.errors.append(f"{m['key']}: median multiple {t['value']} outside 1-10")
+            if problem := level_problem(t["kind"], t["value"], bool(m.get("higher_is_better"))):
+                report.errors.append(f"{m['key']}: {problem}")
     return report
+
+
+def level_problem(kind: str, value: float, higher_is_better: bool) -> str | None:
+    """Why an alert-level rule cannot be used, or None. The level must sit on the bad side of the
+    peers: near the top when lower is better, near the bottom when higher is better (a store is
+    alerted for being in the lowest tenth, not for being under the highest)."""
+    if kind == "percentile":
+        lo, hi = (1, 50) if higher_is_better else (50, 99)
+        if not lo <= value <= hi:
+            return f"percentile {value:g} outside {lo}-{hi}"
+    if kind == "median_multiple":
+        if higher_is_better and not 0 < value < 1:
+            return f"median multiple {value:g} must be between 0 and 1 when higher is better"
+        if not higher_is_better and not 1 < value <= 10:
+            return f"median multiple {value:g} outside 1-10"
+    return None
 
 
 def threshold_from_rule(kind: str, value: float, latest: Sequence[float]) -> float | None:

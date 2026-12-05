@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Date,
     DateTime,
     ForeignKey,
@@ -21,7 +22,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TenantScoped, Timestamped, UUIDPk, one_of
 
-RUN_TYPES = ("weekly", "daily_check", "remeasure", "manual")
+RUN_TYPES = ("weekly", "daily_check", "remeasure", "manual", "trial")
 RUN_STATUSES = ("running", "succeeded", "partial", "failed")
 STEP_STATUSES = ("running", "ok", "skipped", "failed")
 
@@ -37,6 +38,8 @@ class Run(UUIDPk, TenantScoped, Timestamped, Base):
     )
     scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     period_end: Mapped[date] = mapped_column(Date)
+    # A trial round: the week its cards are written for, from the saved numbers (ADR 0052).
+    as_of: Mapped[date | None] = mapped_column(Date)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     query_seconds: Mapped[Decimal] = mapped_column(Numeric(12, 3), default=Decimal(0))
@@ -97,7 +100,19 @@ class Signal(UUIDPk, TenantScoped, Timestamped, Base):
 
     __tablename__ = "signal"
     __table_args__ = (
-        one_of("kind", ("wow_change", "zscore", "threshold", "runout")),
+        one_of(
+            "kind",
+            (
+                "wow_change",
+                "zscore",
+                "threshold",
+                "runout",
+                "event_shift",
+                "outlier",
+                "late_open",
+                "stuck",
+            ),
+        ),
         one_of("direction", ("up", "down")),
         one_of("status", ("new", "suppressed", "selected", "carded", "dropped")),
         Index("ix_signal_run_role", "run_id", "role_node_id"),
@@ -189,3 +204,18 @@ class LlmSetting(UUIDPk, TenantScoped, Timestamped, Base):
         UUID(as_uuid=True), ForeignKey("person.id", ondelete="SET NULL")
     )
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class WarehouseStage(UUIDPk, TenantScoped, Timestamped, Base):
+    """The id of a big read the customer's warehouse still holds (ADR 0040). Never the data."""
+
+    __tablename__ = "warehouse_stage"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "shape", "source_key", name="uq_warehouse_stage_source"),
+    )
+
+    shape: Mapped[str] = mapped_column(String(60))
+    source_key: Mapped[str] = mapped_column(String(64))
+    query_id: Mapped[str] = mapped_column(String(40))
+    row_count: Mapped[int] = mapped_column(BigInteger)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -1,0 +1,110 @@
+key: store_stock_share
+version: 4
+playbook: inventory
+description: >
+  Each store's share of the stock value held across all stores, per week (last snapshot of the
+  week). A share removes the season that fills every store at once and ignores warehouse
+  moves, so a store piling up stock shows. Driver: the stores' total stock value now (exposure).
+  It names the items whose value grew most at each store over four weeks (what is piling up) and,
+  for each, the other stores that sold the most of it over four weeks (where it could go). v3 adds
+  those stores.
+archetypes:
+  inv: inventory_snapshot
+  sl: sales_line
+params:
+  weeks: { type: integer, default: 72, minimum: 14, maximum: 110 }
+sql: |
+  with week_end as (
+    select date_trunc('week', {{inv.snapshot_date}})::date as week_start,
+           max({{inv.snapshot_date}}) as snap
+    from ({{inv}}) as inv
+    where {{inv.snapshot_date}} > dateadd('week', -%(weeks)s, %(period_end)s::date)
+      and {{inv.snapshot_date}} <= %(period_end)s::date
+    group by 1
+  ), by_store as (
+    select w.week_start, {{inv.location_name}} as entity,
+           sum({{inv.on_hand_value}}) as stock_value, count(*) as n
+    from ({{inv}}) as inv
+    join week_end w on {{inv.snapshot_date}} = w.snap
+    where {{inv.location_kind}} = 'store'
+    group by 1, 2
+  )
+  select entity, week_start as period_start,
+         round(100 * stock_value / nullif(sum(stock_value) over (partition by week_start), 0), 3)
+           as value,
+         n
+  from by_store
+  order by 1, 2
+  limit %(row_cap)s
+# v4: reads 72 weeks (was 20), so the same weeks of last year are there (ADR 0046).
+drivers:
+  store_stock:
+    exposure: stores_stock_value
+    sql: |
+      with last_snap as (
+        select max({{inv.snapshot_date}}) as snap
+        from ({{inv}}) as inv
+        where {{inv.snapshot_date}} <= %(period_end)s::date
+      ), by_store as (
+        select {{inv.location_name}} as entity, sum({{inv.on_hand_value}}) as store_value
+        from ({{inv}}) as inv
+        join last_snap l on {{inv.snapshot_date}} = l.snap
+        where {{inv.location_kind}} = 'store'
+        group by 1
+      )
+      select entity, round(store_value, 2) as store_value,
+             round(sum(store_value) over (), 2) as stores_stock_value
+      from by_store
+      order by 1
+      limit %(row_cap)s
+  top_items:
+    kind: top_items
+    exposure: null
+    sql: |
+      with snaps as (
+        select max(case when {{inv.snapshot_date}} <= %(period_end)s::date
+                        then {{inv.snapshot_date}} end) as now_snap,
+               max(case when {{inv.snapshot_date}} <= dateadd('day', -28, %(period_end)s::date)
+                        then {{inv.snapshot_date}} end) as before_snap
+        from ({{inv}}) as inv
+      ), items as (
+        select {{inv.location_name}} as entity, {{inv.item_id}} as sku,
+               max({{inv.item_name}}) as item,
+               round(sum(case when {{inv.snapshot_date}} = s.now_snap
+                              then {{inv.on_hand_value}} else 0 end), 2) as value_now,
+               round(sum(case when {{inv.snapshot_date}} = s.before_snap
+                              then {{inv.on_hand_value}} else 0 end), 2) as value_4_weeks_ago
+        from ({{inv}}) as inv
+        cross join snaps s
+        where {{inv.location_kind}} = 'store'
+          and {{inv.snapshot_date}} in (s.now_snap, s.before_snap)
+        group by 1, 2
+      ), ranked as (
+        select entity, sku, item, value_now, value_4_weeks_ago,
+               round(value_now - value_4_weeks_ago, 2) as growth,
+               row_number() over (partition by entity
+                                  order by value_now - value_4_weeks_ago desc) as rank
+        from items
+      ), sold as (
+        select {{sl.sku}} as sku, {{sl.location_name}} as store,
+               round(sum({{sl.units_sold}})) as units,
+               row_number() over (partition by {{sl.sku}}
+                                  order by sum({{sl.units_sold}}) desc) as store_rank
+        from ({{sl}}) as sl
+        where {{sl.sale_date}} > dateadd('day', -28, %(period_end)s::date)
+          and {{sl.sale_date}} <= %(period_end)s::date
+          and {{sl.location_name}} in (
+            select {{inv.location_name}} from ({{inv}}) as inv
+            where {{inv.location_kind}} = 'store'
+              and {{inv.snapshot_date}} > dateadd('day', -14, %(period_end)s::date))
+        group by 1, 2
+      )
+      select r.entity, r.item, r.value_now, r.value_4_weeks_ago, r.growth,
+             listagg(b.store || ' (' || b.units || ' units sold)', ', ')
+               within group (order by b.units desc) as sells_best_at
+      from ranked r
+      left join sold b on b.sku = r.sku and b.store <> r.entity and b.store_rank <= 4
+      where r.rank <= %(top_n)s and r.growth > 0
+      group by r.entity, r.item, r.value_now, r.value_4_weeks_ago, r.growth
+      order by 1, 5 desc
+      limit %(row_cap)s

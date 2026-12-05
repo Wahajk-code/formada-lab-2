@@ -2,6 +2,7 @@ archetype: inventory_position
 metrics:
   - key: network_on_hand
     template: null
+    acts_through: [stock, replenish, transfer, reorder, markdown, write]
     needs: [on_hand_units]
     name: { en: Network units on hand, fr: Unités en stock (réseau) }
     why: { en: Total units across the network week by week., fr: Total des unités du réseau, semaine après semaine. }

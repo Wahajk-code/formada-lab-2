@@ -164,7 +164,7 @@ def _criteria(step: str, rules: Any) -> list[dict[str, str]]:
                 "kind": code,
                 "name": "Bounds",
                 "text": "Parameters, unit value, weight (0.1 to 3), "
-                "percentile (50 to 99) and median multiple (1 to 10) stay in range.",
+                "alert level rules sit on the bad side of the peers.",
             },
             {"kind": code, "name": "Owner", "text": "Every metric is attached to a known role."},
         ],

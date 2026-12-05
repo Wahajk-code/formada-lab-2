@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
 
-import { applyRulesPreset, previewChange, rateTrialCard, rewriteTrialCard } from "@/app/console-actions";
+import { applyRulesPreset, previewChange, reviewTrialCard, rewriteTrialCard } from "@/app/console-actions";
 import { PRESETS, type PresetName } from "@/components/console/onboarding/rules-presets";
 import { Status } from "@/components/console/onboarding/review-kit";
 import { Icon } from "@/components/ui/icon";
@@ -12,25 +12,44 @@ import type { CardQuality, PreviewResult } from "@/lib/console-api";
 import { whyCard } from "@/lib/trial-why";
 import { cn } from "@/lib/utils";
 
-const RATINGS = [
-  { key: "useful", label: "Useful", needsNote: false, help: "Keep writing cards like this" },
-  { key: "not_relevant", label: "Not relevant", needsNote: false, help: "Proposes a rule to give this measure less weight for this role" },
-  { key: "impossible", label: "Cannot act", needsNote: true, help: "Proposes a rule never to suggest this exact problem to this role" },
-  { key: "wrong_number", label: "Wrong number", needsNote: true, help: "A data problem: check the mapping. No rule is proposed" },
+const VERDICTS = [
+  { key: "actionable", label: "Actionable", help: "Send it as it is: the owner would act on it" },
+  { key: "rewrite", label: "Needs rewording", help: "The finding is right; the words or the action are not" },
+  { key: "not_relevant", label: "Not relevant", help: "True, but not worth this role's time. Proposes giving this measure less weight for the role" },
+  { key: "impossible", label: "Cannot act", help: "This role cannot act on it. Proposes never suggesting this exact problem to the role" },
+  { key: "wrong", label: "Wrong", help: "A number, direction or fact is off: usually a data or mapping problem" },
 ] as const;
+
+const REASONS: { key: string; label: string; for: string[] }[] = [
+  { key: "too_small", label: "Too small", for: ["not_relevant"] },
+  { key: "normal_pattern", label: "Normal for the business", for: ["not_relevant", "wrong"] },
+  { key: "already_known", label: "Already known", for: ["not_relevant"] },
+  { key: "wrong_owner", label: "Wrong role", for: ["not_relevant", "impossible"] },
+  { key: "duplicate", label: "Same as another card", for: ["not_relevant"] },
+  { key: "data_problem", label: "Data is off", for: ["wrong", "not_relevant"] },
+  { key: "wrong_number", label: "Wrong number", for: ["wrong"] },
+  { key: "wrong_direction", label: "Wrong direction", for: ["wrong"] },
+  { key: "unclear", label: "Hard to understand", for: ["rewrite"] },
+  { key: "wrong_action", label: "Wrong or vague action", for: ["rewrite", "impossible"] },
+  { key: "missing_context", label: "Missing context", for: ["rewrite"] },
+  { key: "other", label: "Other", for: ["rewrite", "not_relevant", "impossible", "wrong"] },
+];
 
 /**
  * Under each trial card: why it exists (the rule that let it through and what to change to get fewer or
- * more like it), and a rating. Not relevant and Cannot act propose a rule that waits in Rule review; they
- * change nothing by themselves.
+ * more like it), and the reviewer's verdict with reasons (ADR 0052). Every verdict teaches this workspace's
+ * card writer and second reader; Not relevant and Cannot act also propose a rule that waits in Rule review.
  */
-export function TrialCardReview({ workspaceId, card, can }: { workspaceId: string; card: CardFull & { quality?: CardQuality }; can: boolean }) {
+export function TrialCardReview({ workspaceId, card, can, onReviewed }: { workspaceId: string; card: CardFull & { quality?: CardQuality }; can: boolean; onReviewed?: () => void }) {
   const why = whyCard(card);
   const [pending, start] = useTransition();
   const [note, setNote] = useState("");
-  const [picked, setPicked] = useState<(typeof RATINGS)[number]["key"] | null>(null);
+  const [picked, setPicked] = useState<(typeof VERDICTS)[number]["key"] | null>(null);
+  const [reasons, setReasons] = useState<string[]>([]);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
-  const choice = RATINGS.find((r) => r.key === picked);
+  const choice = VERDICTS.find((r) => r.key === picked);
+  const needsWhy = picked !== null && picked !== "actionable" && reasons.length === 0 && !note.trim();
+  const toggle = (k: string) => setReasons((rs) => (rs.includes(k) ? rs.filter((r) => r !== k) : [...rs, k]));
   const router = useRouter();
   const [wish, setWish] = useState("");
   const [rewrite, setRewrite] = useState<{ ok: boolean; text: string } | null>(null);
@@ -46,15 +65,20 @@ export function TrialCardReview({ workspaceId, card, can }: { workspaceId: strin
   const send = () => {
     if (!picked) return;
     start(async () => {
-      const res = await rateTrialCard(workspaceId, card.id, picked, note);
+      const res = await reviewTrialCard(workspaceId, card.id, picked, reasons, note);
       setResult(res.ok ? { ok: true, text: res.data?.message ?? "Saved." } : { ok: false, text: res.error });
-      if (res.ok) setPicked(null);
+      if (res.ok) {
+        setPicked(null);
+        setReasons([]);
+        setNote("");
+        onReviewed?.();
+      }
     });
   };
   return (
     <details className="stage-disclosure trial-review">
       <summary>
-        <span>Why this card, and rate it</span>
+        <span>Why this card, and your verdict</span>
         {card.quality && (
           <span className={cn("trial-quality", card.quality.score < 80 && "is-low")} title="How easy this card is to read and act on, scored by code. It does not judge whether the card is right.">
             Readability {card.quality.score}
@@ -90,9 +114,20 @@ export function TrialCardReview({ workspaceId, card, can }: { workspaceId: strin
         )}
         {can && (
           <div className="trial-rate">
-            <div className="trial-rate-buttons" role="group" aria-label="Rate this card">
-              {RATINGS.map((r) => (
-                <button key={r.key} type="button" aria-pressed={picked === r.key} title={r.help} className={cn("btn btn-secondary", picked === r.key && "is-on")} disabled={pending} onClick={() => setPicked(picked === r.key ? null : r.key)}>
+            <div className="trial-rate-buttons" role="group" aria-label="Your verdict on this card">
+              {VERDICTS.map((r) => (
+                <button
+                  key={r.key}
+                  type="button"
+                  aria-pressed={picked === r.key}
+                  title={r.help}
+                  className={cn("btn btn-secondary", picked === r.key && "is-on")}
+                  disabled={pending}
+                  onClick={() => {
+                    setPicked(picked === r.key ? null : r.key);
+                    setReasons([]);
+                  }}
+                >
                   {r.label}
                 </button>
               ))}
@@ -100,9 +135,18 @@ export function TrialCardReview({ workspaceId, card, can }: { workspaceId: strin
             {choice && (
               <div className="trial-rate-note">
                 <p className="rv-muted">{choice.help}.</p>
-                <input value={note} maxLength={500} placeholder={choice.needsNote ? "Say why, in a few words (required)" : "Why? (optional)"} onChange={(e) => setNote(e.target.value)} aria-label="Why" />
-                <button type="button" className="btn btn-primary" disabled={pending || (choice.needsNote && !note.trim())} onClick={send}>
-                  <Icon name="check" size={15} /> <span>{pending ? "Saving…" : "Save rating"}</span>
+                {picked !== "actionable" && (
+                  <div className="trial-rate-buttons" role="group" aria-label="Why">
+                    {REASONS.filter((r) => r.for.includes(picked!)).map((r) => (
+                      <button key={r.key} type="button" aria-pressed={reasons.includes(r.key)} className={cn("btn btn-secondary", reasons.includes(r.key) && "is-on")} disabled={pending} onClick={() => toggle(r.key)}>
+                        {r.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <input value={note} maxLength={1000} placeholder={picked === "actionable" ? "Anything to keep doing? (optional)" : "In your words: what would make it right? (the writer learns from this)"} onChange={(e) => setNote(e.target.value)} aria-label="Note" />
+                <button type="button" className="btn btn-primary" disabled={pending || needsWhy} onClick={send}>
+                  <Icon name="check" size={15} /> <span>{pending ? "Saving…" : "Save verdict"}</span>
                 </button>
               </div>
             )}

@@ -5,6 +5,8 @@ metrics:
     unit: "%"
     higher_is_better: true
     needs: [qty_ordered, qty_received, received_at]
+    peers_comparable: true
+    acts_through: [supplier, expedite, PO, purchase order]
     name: { en: Supplier fill rate, fr: Taux de remplissage fournisseur }
     why: { en: Share of ordered units actually received., fr: Part des unités commandées réellement reçues. }
   - key: supplier_lead_time
@@ -12,6 +14,7 @@ metrics:
     unit: "days"
     higher_is_better: false
     needs: [ordered_at, received_at]
+    acts_through: [supplier, expedite, PO, purchase order]
     name: { en: Supplier lead time, fr: Délai fournisseur }
     why: { en: Days from order to receipt., fr: Jours entre la commande et la réception. }
   - key: supplier_on_time_rate
@@ -19,6 +22,8 @@ metrics:
     unit: "%"
     higher_is_better: true
     needs: [promised_at, received_at]
+    peers_comparable: true
+    acts_through: [supplier, expedite, PO, purchase order]
     name: { en: Supplier on-time rate, fr: Taux de livraison à temps }
     why: { en: Share of lines received by the promised date., fr: Part des lignes reçues à la date promise. }
   - key: open_po_value
@@ -26,6 +31,9 @@ metrics:
     unit: "$"
     higher_is_better: false
     needs: [qty_ordered, qty_received, unit_cost]
+    money_period: quarter
+    open_by_order_week: true
+    acts_through: [supplier, expedite, PO, purchase order]
     name: { en: Open purchase order value, fr: Valeur des commandes ouvertes }
     why: { en: Money committed to goods not yet received., fr: Argent engagé pour des marchandises non reçues. }
   - key: unit_cost_trend
@@ -33,5 +41,6 @@ metrics:
     unit: "$"
     higher_is_better: false
     needs: [unit_cost, sku]
+    acts_through: [supplier, renegotiate, PO, purchase order]
     name: { en: Unit cost trend, fr: Tendance du coût unitaire }
     why: { en: Whether suppliers are raising prices., fr: Si les fournisseurs augmentent leurs prix. }

@@ -11,12 +11,14 @@ from pydantic import BaseModel, Field
 from app.core.auth import CurrentStaff, StaffPrincipal, TokenAuth, get_auth
 from app.core.errors import Invalid, NotFound
 from app.core.settings import get_settings
+from app.domain import card_review as card_review_rules
 from app.domain import flows as fl
 from app.domain.auth import PERMISSIONS, staff_can
 from app.services import (
     agents,
     ai_lab,
     assistant,
+    card_reviews,
     chat_eval,
     console,
     console_ai,
@@ -143,6 +145,15 @@ async def run_now(tenant_id: uuid.UUID, staff: Trigger) -> dict[str, Any]:
     if get_settings().lab_mode:
         raise HTTPException(status.HTTP_409_CONFLICT, LAB_NO_RUNS)
     scheduler.run_now(tenant_id)
+    return {"status": "started"}
+
+
+@router.post("/workspaces/{tenant_id}/trial/round")
+async def trial_round(tenant_id: uuid.UUID, staff: Trigger) -> dict[str, Any]:
+    """Send more cards: a trial round for an earlier week, from the numbers already read."""
+    if get_settings().lab_mode:
+        raise HTTPException(status.HTTP_409_CONFLICT, LAB_NO_RUNS)
+    scheduler.trial_round_now(tenant_id)
     return {"status": "started"}
 
 
@@ -724,10 +735,41 @@ class TrialRateIn(BaseModel):
 async def rate_trial_card(
     tenant_id: uuid.UUID, card_id: uuid.UUID, body: TrialRateIn, staff: ConfigWriter
 ) -> dict[str, Any]:
-    """Rate a card of the trial run. Not relevant and Cannot act propose a rule for Rule review."""
-    return await feedback_service.rate_trial_card(
-        staff.actor, tenant_id, card_id, body.rating, body.note
+    """The older rating buttons: stored as a review (useful is actionable, wrong number is
+    wrong). Not relevant and Cannot act propose a rule for Rule review."""
+    verdict = card_review_rules.verdict_from_rating(body.rating)
+    return await card_reviews.review_card(staff.actor, tenant_id, card_id, verdict, [], body.note)
+
+
+class TrialReviewIn(BaseModel):
+    verdict: str = Field(max_length=20)
+    reasons: list[str] = Field(default_factory=list, max_length=6)
+    note: str = Field(default="", max_length=1000)
+
+
+@router.post("/workspaces/{tenant_id}/trial/cards/{card_id}/review")
+async def review_trial_card(
+    tenant_id: uuid.UUID, card_id: uuid.UUID, body: TrialReviewIn, staff: ConfigWriter
+) -> dict[str, Any]:
+    """Our reviewer's verdict on one card, with reasons. The workspace's writer and second reader
+    learn from it; not relevant and cannot act also propose a rule (ADR 0052)."""
+    return await card_reviews.review_card(
+        staff.actor, tenant_id, card_id, body.verdict, body.reasons, body.note
     )
+
+
+@router.get("/workspaces/{tenant_id}/trial/reviews")
+async def trial_reviews(
+    tenant_id: uuid.UUID, staff: CurrentStaff, run_id: uuid.UUID | None = None
+) -> dict[str, Any]:
+    """The scoreboard against the target, the rounds, and every review (newest first)."""
+    return await card_reviews.reviews_view(tenant_id, run_id)
+
+
+@router.get("/workspaces/{tenant_id}/trial/reviews/export")
+async def trial_reviews_export(tenant_id: uuid.UUID, staff: ConfigWriter) -> dict[str, Any]:
+    """Every review with its card copy, for an evaluation set or a training file."""
+    return {"reviews": await card_reviews.export_reviews(tenant_id)}
 
 
 class TrialRewriteIn(BaseModel):

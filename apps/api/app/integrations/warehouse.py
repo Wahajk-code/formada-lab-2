@@ -1,7 +1,7 @@
 """WarehouseClient: the only way services reach a customer warehouse."""
 
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 
 @dataclass(frozen=True)
@@ -36,3 +36,14 @@ class WarehouseClient(Protocol):
     ) -> QueryResult: ...
 
     async def ping(self, conn: ConnectionConfig) -> None: ...
+
+
+@runtime_checkable
+class StagingWarehouse(Protocol):
+    """A warehouse that can run one query and keep its whole result for later reads (ADR 0040)."""
+
+    async def stage(
+        self, conn: ConnectionConfig, sql: str, query_tag: str, timeout_seconds: int
+    ) -> str:
+        """Run `sql`, return its query id. Raises when the warehouse cannot keep the result."""
+        ...

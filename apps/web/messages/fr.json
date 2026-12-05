@@ -97,7 +97,11 @@
       "zscore": "Changement durable",
       "threshold": "Seuil dépassé",
       "wow_change": "Saut d’une semaine à l’autre",
-      "runout": "Risque de rupture"
+      "runout": "Risque de rupture",
+      "event_shift": "Changement des dernières commandes",
+      "outlier": "Loin de ses pairs",
+      "late_open": "Commandes ouvertes trop longtemps",
+      "stuck": "Stock bloqué depuis des mois"
     },
     "viewing": "Rôle affiché",
     "driverLabels": {
@@ -219,7 +223,11 @@
       "zscore": "Semaines récentes loin de la base de 13 semaines",
       "threshold": "Au-delà du seuil fixé sur le rôle",
       "wow_change": "Forte variation depuis la semaine dernière",
-      "runout": "Rupture avant réapprovisionnement"
+      "runout": "Rupture avant réapprovisionnement",
+      "event_shift": "Dernières commandes loin des précédentes",
+      "outlier": "Bien pire que l’article typique depuis des semaines",
+      "stuck": "Stock retenu depuis des mois",
+      "late_open": "Valeur encore ouverte sur d’anciennes commandes"
     },
     "quality": "Qualité des cartes, 90 jours",
     "qualityHint": "Ce qu’il est advenu des cartes montrées à chaque rôle",
@@ -250,7 +258,11 @@
       "zscore": "Écart soutenu : la moyenne des semaines récentes est à plus de 2 erreurs types de la base, du mauvais côté, et la plupart des semaines récentes le confirment.",
       "threshold": "Dépassement de seuil : la dernière valeur dépasse le seuil fixé sur ce rôle, quelle que soit la tendance.",
       "wow_change": "Saut hebdomadaire : une variation d’au moins 15 % depuis la semaine dernière, confirmée par un changement de niveau d’au moins 1 écart-type.",
-      "runout": "Risque de rupture : le stock s’épuise avant le prochain réapprovisionnement."
+      "runout": "Risque de rupture : le stock s’épuise avant le prochain réapprovisionnement.",
+      "event_shift": "Changement des dernières commandes : chacune des dernières valeurs de l’article est nettement pire que son niveau habituel des commandes précédentes.",
+      "stuck": "Stock bloqué depuis des mois : un montant (en quarantaine, en attente) y reste depuis des mois. Décidez de le libérer, le retourner ou le radier.",
+      "outlier": "Loin de ses pairs : l’article est bien pire que l’article typique dans la plupart des semaines récentes.",
+      "late_open": "Commandes ouvertes trop longtemps : de la valeur reste ouverte sur des commandes passées il y a longtemps. Elle peut être en retard, ou une ligne que personne n’a fermée."
     },
     "kindUnknown": "Détectée par les règles hebdomadaires.",
     "role": "Rôle",
@@ -1231,7 +1243,12 @@
       "percent": "{metric} de {value} dépasse 100 %, ce qui ne peut pas être juste. Vérifiez la source.",
       "jump_up": "{metric} est {ratio} fois son niveau habituel. Un tel écart vient souvent d’un problème de données (prix par caisse lu comme prix par article, lignes chargées deux fois). Confirmez-le à la source d’abord.",
       "jump_down": "{metric} vaut environ 1/{ratio} de son niveau habituel. Un tel écart vient souvent d’un problème de données (prix par caisse lu comme prix par article, lignes chargées deux fois). Confirmez-le à la source d’abord.",
-      "history": "Fondé sur seulement {weeks} semaines d’historique : le niveau « habituel » n’est pas bien établi."
+      "history": "Fondé sur seulement {weeks} semaines d’historique : le niveau « habituel » n’est pas bien établi.",
+      "weeks": "{metric} de {value} semaines est difficile à croire : cela veut dire un stock qui ne se vend presque jamais. Vérifiez la source, et si l’article est encore vendu.",
+      "capped": "{metric} est à {value}, le maximum que cette mesure peut afficher. Le vrai chiffre est plus élevé : ce n’est pas une mesure. Confirmez-le à la source d’abord.",
+      "capped_usual": "{metric} était habituellement à {value}, le maximum que cette mesure peut afficher : son niveau habituel n’est pas une mesure et l’ampleur du mouvement est inconnue. Jugez le niveau actuel en lui-même.",
+      "open_out_of_scale": "{metric} : {value} reste ouvert sur une seule semaine de commande, soit {ratio} fois ce que ce fournisseur ou ce compte a habituellement d’ouvert pour une semaine de commande. C’est plus probablement une ligne que personne n’a fermée, ou une erreur de données, qu’une livraison en retard. Vérifiez d’abord les lignes de commande à la source.",
+      "stopped": "{metric} est à zéro après un niveau normal. Un élément qui s’arrête d’un coup a plus souvent cessé d’être déclaré (canal ou site fermé, changement de correspondance) qu’il ne s’est effondré. Vérifiez d’abord à la source."
     },
     "whyTitle": "Pourquoi vous voyez ceci",
     "why": {

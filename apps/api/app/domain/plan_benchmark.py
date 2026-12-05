@@ -13,6 +13,7 @@ Pure; no AI, no warehouse. Probes have the same shape as the other benchmarks'.
 from typing import Any
 
 from app.domain.discovery_benchmark import _probe, grade
+from app.domain.onboarding import level_problem
 
 # Which playbook reads which data (as on the Org page: "which roles will have data").
 CORE = {
@@ -214,8 +215,9 @@ def _threshold_problems(m: dict[str, Any]) -> list[str]:
         if w is not None and not 0.1 <= float(w) <= 3:
             found.append(f"{who}: weight {w} is outside 0.1 to 3")
         t = a.get("threshold") or {}
-        if t.get("kind") == "percentile" and not 50 <= float(t.get("value", 0)) <= 99:
-            found.append(f"{who}: percentile {t.get('value')} is outside 50 to 99")
+        up = bool(m.get("higher_is_better"))
+        if problem := level_problem(str(t.get("kind")), float(t.get("value", 0) or 0), up):
+            found.append(f"{who}: {problem}")
     if float(m.get("unit_value", 0) or 0) < 0:
         found.append(f"{m.get('name', m.get('key'))}: negative money value")
     return found

@@ -147,8 +147,9 @@ async def _context(
             ],
             "roles": [{"ref": r, "title": n.title} for r, n in refs.items()],
             "threshold_kinds": "none = trend only; fixed = value is the alert level in the "
-            "measure's unit; percentile = value 50-99 of today's values; "
-            "median_multiple = value times today's median",
+            "measure's unit; percentile = that percentile of today's values (50-99 when lower is "
+            "better, 1-50 when higher is better); median_multiple = value times today's median "
+            "(above 1 when lower is better, below 1 when higher is better)",
         }
     if step == "rules":
         key = item["key"]

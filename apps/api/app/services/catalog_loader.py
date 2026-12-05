@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -100,6 +101,14 @@ async def load_catalog(session: AsyncSession, root: Path) -> dict[str, int]:
             )
             .on_conflict_do_nothing(index_elements=[Agent.key])
         )  # fmt: skip
+        if floor := a.get("min_version"):
+            # A release retires the versions below it (a known flaw). Only an agent still on one of
+            # them moves; a console choice at or above the floor is kept.
+            await session.execute(
+                update(Agent)
+                .where(Agent.key == a["key"], Agent.active_version < int(floor))
+                .values(active_version=int(floor))
+            )
         for v in a["versions"]:
             body = v.get("body") or bodies[v["body_from"]]
             await session.execute(

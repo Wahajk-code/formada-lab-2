@@ -98,7 +98,28 @@ def _run(
     return QueryResult(columns, rows, time.perf_counter() - started, len(raw) > row_cap)
 
 
+def _stage(conn: ConnectionConfig, sql: str, query_tag: str, timeout_seconds: int) -> str:
+    """Run one SELECT to the end and return its query id. Snowflake keeps every query's result
+    for 24 hours, readable with RESULT_SCAN by the same user, so the rows never come to us: only
+    the first row is fetched, to be sure the result exists."""
+    assert_read_only(sql)
+    # Same test as connect(): only a connection without a key goes to the local emulator, which
+    # keeps no stored results. A real account stages even when WAREHOUSE_HOST is set locally.
+    if get_settings().warehouse_host and not conn.secret_ref:
+        raise UnsafeQuery("this warehouse cannot keep a result for later reads")
+    with connect(conn, query_tag, timeout_seconds) as cx, cx.cursor() as cur:
+        cur.execute(sql)
+        query_id = str(cur.sfqid)
+        cur.fetchmany(1)
+    return query_id
+
+
 class SnowflakeWarehouse:
+    async def stage(
+        self, conn: ConnectionConfig, sql: str, query_tag: str, timeout_seconds: int
+    ) -> str:
+        return await asyncio.to_thread(_stage, conn, sql, query_tag, timeout_seconds)
+
     async def query(
         self,
         conn: ConnectionConfig,

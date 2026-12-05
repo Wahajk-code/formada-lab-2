@@ -4,6 +4,7 @@ from app.models.base import Base
 from app.models.cards import (
     AuditLog,
     CardRejection,
+    CardReview,
     CardTranslation,
     Feedback,
     FeedbackRule,
@@ -60,6 +61,7 @@ from app.models.runs import (
     Run,
     RunStep,
     Signal,
+    WarehouseStage,
 )
 from app.models.validation import ControlCheck, ControlTotal, ValidationResult
 
@@ -70,6 +72,7 @@ __all__ = [
     "AuditLog",
     "Base",
     "CardRejection",
+    "CardReview",
     "CardTranslation",
     "ConfigChange",
     "ControlCheck",
@@ -116,4 +119,5 @@ __all__ = [
     "Tenant",
     "ValidationResult",
     "WarehouseConnection",
+    "WarehouseStage",
 ]

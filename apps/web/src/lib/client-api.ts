@@ -217,7 +217,7 @@ export type SeriesPoint = { week: string; value: number };
 export type Evidence = {
   metric: string;
   metric_key: string;
-  signal_kind?: "zscore" | "threshold" | "wow_change" | "runout";
+  signal_kind?: "zscore" | "threshold" | "wow_change" | "runout" | "event_shift" | "outlier" | "late_open" | "stuck";
   unit: string;
   entity: string;
   current_week: string;

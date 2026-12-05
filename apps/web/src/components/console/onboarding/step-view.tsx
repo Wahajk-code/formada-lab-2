@@ -51,7 +51,7 @@ import {
   Checklist,
   HAS_CHECKLIST,
 } from "@/components/console/onboarding/review";
-import { TrialPanel } from "@/components/console/onboarding/trial-panel";
+import { TrialReviewLoop } from "@/components/console/onboarding/trial-rounds";
 import { RunButton } from "@/components/console/run-button";
 import { OrgBuilder } from "@/components/onboarding/org-builder";
 import { Questions, TEAM_LABELS } from "@/components/onboarding/questions";
@@ -924,7 +924,7 @@ export function StepView({
         {stepKey === "trial" && !locked && (
           <>
             <TrialRunPanel state={state} canRun={editable} />
-            <TrialPanel
+            <TrialReviewLoop
               workspaceId={state.workspace.id}
               runId={state.trial?.run_id ?? null}
               running={state.trial?.status === "running"}

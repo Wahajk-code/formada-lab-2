@@ -5,13 +5,17 @@ metrics:
     unit: "%"
     higher_is_better: false
     needs: [discount, gross_sales]
+    money_period: week
+    acts_through: [discount, price, markdown, promotion]
     name: { en: Discount rate, fr: Taux de remise }
     why: { en: How much of gross sales is given away., fr: Part des ventes brutes qui part en remises. }
   - key: online_return_rate
     template: online_return_rate
+    acts_through: [return, quality, content]
     unit: "%"
     higher_is_better: false
     needs: [units_returned, units_sold, channel]
+    money_period: week
     name: { en: Online return rate, fr: Taux de retour en ligne }
     why: { en: Share of web sales sent back., fr: Part des ventes web retournées. }
   - key: store_sales_share
@@ -19,13 +23,16 @@ metrics:
     unit: "%"
     higher_is_better: true
     needs: [net_sales, location_name]
+    money_period: week
     name: { en: Each store's share of sales, fr: Part des ventes par magasin }
     why: { en: Who carries the revenue., fr: Qui porte le chiffre d'affaires. }
   - key: average_selling_price
     template: average_selling_price
+    acts_through: [price, markdown, discount, promotion, mix]
     unit: "$"
     higher_is_better: true
     needs: [net_sales, units_sold]
+    money_period: week
     name: { en: Average selling price, fr: Prix de vente moyen }
     why: { en: Net sales per unit sold., fr: Ventes nettes par unité vendue. }
   - key: net_sales_trend
@@ -33,6 +40,7 @@ metrics:
     unit: "$"
     higher_is_better: true
     needs: [net_sales]
+    money_period: week
     name: { en: Net sales trend by store, fr: Tendance des ventes nettes par magasin }
     why: { en: Week-over-week movement of revenue., fr: Évolution hebdomadaire du chiffre d'affaires. }
   - key: units_per_day
@@ -40,6 +48,7 @@ metrics:
     unit: "units"
     higher_is_better: true
     needs: [units_sold, sale_date]
+    money_period: week
     name: { en: Units sold per day, fr: Unités vendues par jour }
     why: { en: Selling pace per store., fr: Rythme de vente par magasin. }
   - key: channel_mix
@@ -47,5 +56,6 @@ metrics:
     unit: "%"
     higher_is_better: true
     needs: [net_sales, channel]
-    name: { en: Store vs web mix, fr: Répartition magasin vs web }
-    why: { en: How sales split between channels., fr: Répartition des ventes entre les canaux. }
+    money_period: week
+    name: { en: Web share of sales, fr: Part des ventes en ligne }
+    why: { en: How much of sales is made online., fr: Part des ventes réalisée en ligne. }

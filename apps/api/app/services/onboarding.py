@@ -75,13 +75,18 @@ from app.repositories import pipeline as repo
 from app.schemas.onboarding import DiscoveryOut, MappingOut, MetricsOut, OrgOut, RulesOut
 from app.services import auth as auth_service
 from app.services import console, onboarding_collab, onboarding_notes, onboarding_review
+from app.services import staging as staging_service
 from app.services.agents import _choice
-from app.services.metric_shapes import template_shapes
+from app.services.metric_shapes import template_acts_through, template_shapes
 
 log = get_logger(__name__)
 AGENT_TIMEOUT_S = 600
-PROFILE_CAP = 5000
-STALE_RUNNING = timedelta(minutes=12)
+MEASURE_TIMEOUT_S = 480  # a big sales fact compiles for over two minutes, and four run at once
+PROFILE_CAP = 20000
+# A step can run for a long time on a live warehouse (the Mapping check about 20 minutes, the
+# Metrics dry-runs about 30). The clock alone must never fail a step whose task is alive: only a
+# step with no live task is orphaned, and this backstop catches anything that outlives a sane run.
+STALE_RUNNING = timedelta(hours=3)
 _running: dict[uuid.UUID, asyncio.Task[Any]] = {}  # live background steps, by step id
 ORPHAN_GRACE = timedelta(seconds=90)
 
@@ -528,18 +533,17 @@ async def state(tenant_id: uuid.UUID) -> dict[str, Any]:
             )
             .values(status="failed", error=ob.failure_text(stopped))
         )
-        if lab():
-            # One API process runs every step, so a "running" step with no live task is orphaned
-            # (the free host restarted or slept): fail it now instead of showing a spinner.
-            await s.execute(
-                update(OnboardingStep)
-                .where(
-                    OnboardingStep.status == "running",
-                    OnboardingStep.created_at < now - ORPHAN_GRACE,
-                    OnboardingStep.id.not_in(list(_running)),
-                )
-                .values(status="failed", error=ob.failure_text(stopped))
+        # One API process runs every step, so a "running" step with no live task is orphaned (the
+        # server restarted or slept): fail it now instead of showing a spinner forever.
+        await s.execute(
+            update(OnboardingStep)
+            .where(
+                OnboardingStep.status == "running",
+                OnboardingStep.created_at < now - ORPHAN_GRACE,
+                OnboardingStep.id.not_in(list(_running)),
             )
+            .values(status="failed", error=ob.failure_text(stopped))
+        )
         wc = await s.scalar(select(WarehouseConnection))
         rows = (
             await s.scalars(select(OnboardingStep).order_by(OnboardingStep.created_at.desc()))
@@ -874,6 +878,18 @@ async def _ask(
         row.agent_key, row.agent_version = agent.key, prompt.version
         row.provider, row.model = result.provider, result.model
         before = (row.input_tokens, row.output_tokens, row.latency_ms) if retry else (0, 0, 0)
+        # Each call on its own: a repair adds to the totals, and the refused answer is not lost.
+        calls = [
+            *(((row.trace or {}).get("calls") or []) if retry else []),
+            {
+                "at": datetime.now(UTC).isoformat(),
+                "seconds": round(result.latency_ms / 1000, 1),
+                "input_tokens": result.input_tokens,
+                "output_tokens": result.output_tokens,
+                "ok": result.parsed is not None,
+                "answer": result.raw[:60000],
+            },
+        ]
         row.input_tokens = before[0] + result.input_tokens
         row.output_tokens = before[1] + result.output_tokens
         row.latency_ms = before[2] + result.latency_ms
@@ -883,6 +899,7 @@ async def _ask(
             "system_chars": len(prompt.body),
             "user_chars": len(user),
             "fixed_by_team": len(fixed),
+            "calls": calls,
         }
         if result.parsed is None:
             row.status, row.error = "failed", ob.failure_text(result.error or "no answer")
@@ -922,6 +939,7 @@ async def _finish(
             .values(status="superseded")
         )
         row.output, row.checks, row.status = output, checks, "proposed"
+        row.trace = {**(row.trace or {}), "finished_at": datetime.now(UTC).isoformat()}
 
 
 async def _restore_locked(
@@ -1187,19 +1205,31 @@ async def _measure_views(
         dims = semantic.pick_key_dims(t, date_dim)
         async with gate:
             try:
-                range_q = semantic.range_sql(
-                    conn.database, v["view"], t["table"], date_dim, measure
-                )
-                rng = (await _q(wh, conn, range_q, f"semantic:range:{t['table']}", 1,
-                                timeout_s=180))[0]  # fmt: skip
-                fill = None
-                if rng.get("last_date") and dims:
-                    since = (
-                        date.fromisoformat(str(rng["last_date"])[:10]) - timedelta(days=30)
-                    ).isoformat()
-                    fill = (await _q(wh, conn, semantic.fill_sql(conn.database, v["view"],
-                            t["table"], date_dim, dims, measure, since),
-                            f"semantic:fill:{t['table']}", 1, timeout_s=180))[0]  # fmt: skip
+                try:  # one read for both answers (a big sales fact is a minute of compile each)
+                    one = semantic.measure_sql(
+                        conn.database, v["view"], t["table"], date_dim, dims, measure
+                    )
+                    rng = (await _q(wh, conn, one, f"semantic:measure:{t['table']}", 1,
+                                    timeout_s=MEASURE_TIMEOUT_S))[0]  # fmt: skip
+                    fill = rng if dims else None
+                except Exception as combined:
+                    if "timeout" in str(combined).lower():
+                        raise
+                    log.info("semantic.measure_split", table=t["table"], error=str(combined)[:160])
+                    range_q = semantic.range_sql(
+                        conn.database, v["view"], t["table"], date_dim, measure
+                    )
+                    rng = (await _q(wh, conn, range_q, f"semantic:range:{t['table']}", 1,
+                                    timeout_s=MEASURE_TIMEOUT_S))[0]  # fmt: skip
+                    fill = None
+                    if rng.get("last_date") and dims:
+                        since = (
+                            date.fromisoformat(str(rng["last_date"])[:10]) - timedelta(days=30)
+                        ).isoformat()
+                        fill = (await _q(wh, conn, semantic.fill_sql(conn.database, v["view"],
+                                t["table"], date_dim, dims, measure, since),
+                                f"semantic:fill:{t['table']}", 1,
+                                timeout_s=MEASURE_TIMEOUT_S))[0]  # fmt: skip
             except Exception as exc:
                 log.info("semantic.measure_skipped", table=t["table"], error=str(exc)[:160])
                 return None
@@ -1645,6 +1675,20 @@ def _lab_measure(
     return report, {"lab_not_run": True}
 
 
+async def _through(
+    wh: WarehouseClient, conn: ConnectionConfig, rules: Any, tenant_id: uuid.UUID, shape: str,
+    sql: str,
+) -> str:  # fmt: skip
+    """The SQL a check reads for this shape: the stored result of the shape when it is worth reading
+    once (ADR 0040), else the mapping's own SQL. The same stored result later serves the dry runs
+    and the trial run."""
+    found = await staging_service.stage_source(
+        wh, conn, shape, sql, rules, f"formada:onboarding:{shape}",
+        staging_service.DbStageStore(tenant_id), reuse=True,
+    )  # fmt: skip
+    return str(found["sql"]) if found else sql
+
+
 async def check_mapping(
     wh: WarehouseClient, conn: ConnectionConfig, tenant_id: uuid.UUID, data: dict[str, Any],
     profile: dict[str, Any], archetypes: list[dict[str, Any]],
@@ -1656,11 +1700,12 @@ async def check_mapping(
     fields_of = {a["archetype"]: [f["field"] for f in a["fields"]] for a in archetypes}
     results: dict[str, Any] = {}
     prior = await _lab_saved_checks(tenant_id) if lab() else {}
-    for p in data.get("archetypes", []):
+    gate = asyncio.Semaphore(max(1, rules.run_parallel_queries))
+
+    async def check_one(p: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         name = p["archetype"]
         if name not in fields_of:
-            results[name] = {"ok": False, "errors": [f"unknown archetype {name}"], "warnings": []}
-            continue
+            return name, {"ok": False, "errors": [f"unknown archetype {name}"], "warnings": []}
         fields = fields_of[name]
         report = ob.check_mapping_sql(
             name, fields, p, conn.database, profile, views_only=not rules.read_base_tables
@@ -1673,20 +1718,32 @@ async def check_mapping(
                 if lab():
                     live, entry = _lab_measure(prior, name, sql)
                 else:
-                    live, entry = await measure_mapping(
-                        wh, conn, rules, name, sql, fields, expected_null
-                    )
+                    async with gate:  # the shapes are measured a few at a time, not one by one
+                        through = await _through(wh, conn, rules, tenant_id, name, sql)
+                        try:
+                            live, entry = await measure_mapping(
+                                wh, conn, rules, name, through, fields, expected_null
+                            )
+                        except Exception:
+                            if through == sql:
+                                raise
+                            live, entry = await measure_mapping(
+                                wh, conn, rules, name, sql, fields, expected_null
+                            )
                 report.errors += live.errors
                 report.warnings += live.warnings
             except Exception as exc:  # the warehouse rejected the SQL: show its message
                 report.errors.append(f"{name}: the warehouse refused the SQL: {str(exc)[:400]}")
-        results[name] = {**report.as_dict(), **entry}
+        return name, {**report.as_dict(), **entry}
+
+    for name, res in await asyncio.gather(*(check_one(p) for p in data.get("archetypes", []))):
+        results[name] = res
     if others:
         whole, earlier = others
         merged = {**earlier, **results}
-        await _cross_check_skus(wh, conn, rules, whole, merged, only=set(results))
+        await _cross_check_skus(wh, conn, rules, tenant_id, whole, merged, only=set(results))
     else:
-        await _cross_check_skus(wh, conn, rules, data, results)
+        await _cross_check_skus(wh, conn, rules, tenant_id, data, results)
     answered = {p["archetype"] for p in data.get("archetypes", [])}
     left_out = sorted(set(fields_of) - answered)
     errors = [f"{name}: the agent gave no answer for this data shape" for name in left_out]
@@ -1694,8 +1751,8 @@ async def check_mapping(
 
 
 async def _cross_check_skus(
-    wh: WarehouseClient, conn: ConnectionConfig, rules: Any, data: dict[str, Any],
-    results: dict[str, Any], only: set[str] | None = None,
+    wh: WarehouseClient, conn: ConnectionConfig, rules: Any, tenant_id: uuid.UUID,
+    data: dict[str, Any], results: dict[str, Any], only: set[str] | None = None,
 ) -> None:  # fmt: skip
     """Stock and purchase mappings must use the same item codes as sales (changes `results`).
     With `only`, just those shapes (all of them when sales itself is among them)."""
@@ -1703,21 +1760,28 @@ async def _cross_check_skus(
     sales = props.get("sales_line")
     if not sales or not (results.get("sales_line") or {}).get("ok") or not sales["source_sql"]:
         return
-    sales_codes = ob.sku_codes_sql(
-        sales["source_sql"].strip().rstrip(";"), "sales_line", weight="units_sold"
+    sales_sql = await _through(
+        wh, conn, rules, tenant_id, "sales_line", sales["source_sql"].strip().rstrip(";")
     )
+    sales_codes = ob.sku_codes_sql(sales_sql, "sales_line", weight="units_sold")
     shapes: tuple[str, ...] = ("inventory_position", "purchase_order_line", "inventory_snapshot")
     if only is not None and "sales_line" not in only:
         shapes = tuple(s for s in shapes if s in only)
-    for shape in shapes:
+    gate = asyncio.Semaphore(max(1, rules.run_parallel_queries))
+
+    async def cross_one(shape: str) -> None:
         p, r = props.get(shape), results.get(shape)
         if not p or not r or not r.get("ok") or not p["source_sql"]:
-            continue
+            return
         try:
-            other = ob.sku_codes_sql(p["source_sql"].strip().rstrip(";"), shape)
+            own = await _through(
+                wh, conn, rules, tenant_id, shape, p["source_sql"].strip().rstrip(";")
+            )
+            other = ob.sku_codes_sql(own, shape)
             overlap_sql = ob.sku_overlap_sql(sales_codes, other, weighted=True)
-            row = (await _q(wh, conn, overlap_sql, f"sku:{shape}", 1,
-                            timeout_s=rules.query_timeout_seconds))[0]  # fmt: skip
+            async with gate:
+                row = (await _q(wh, conn, overlap_sql, f"sku:{shape}", 1,
+                                timeout_s=rules.query_timeout_seconds))[0]  # fmt: skip
         except Exception as exc:  # say so: a check that did not run is not a check that passed
             log.info("mapping.sku_check_skipped", shape=shape, error=str(exc)[:160])
             r["warnings"] = [
@@ -1725,12 +1789,14 @@ async def _cross_check_skus(
                 f"{shape}: the check that this shape uses the sales item codes could not run "
                 f"({str(exc)[:120]})",
             ]
-            continue
+            return
         report, entry = ob.judge_sku_overlap(shape, row, rules.mapping_sku_overlap_min_pct)
         r["sku_overlap"] = entry
         if report.errors:
             r["errors"] = [*r.get("errors", []), *report.errors]
             r["ok"] = False
+
+    await asyncio.gather(*(cross_one(shape) for shape in shapes))
 
 
 def merge_mapping_checks(
@@ -2028,22 +2094,42 @@ async def start_metrics(
                 for k, v in ((prev.checks or {}).get("dry_runs") or {}).items():
                     if isinstance(v, dict) and "error" not in v:
                         saved_runs.setdefault(k, v)
-        for t in templates:
+        gate = asyncio.Semaphore(max(1, rules.run_parallel_queries))
+        # The big shapes are read once, or taken from the read Mapping made (ADR 0040).
+        through = maps
+        staged: list[dict[str, Any]] = []
+        if not lab():
+            through, staged = await staging_service.stage_maps(
+                wh, conn, maps, templates, rules, tenant_id, step_id,
+                store=staging_service.DbStageStore(tenant_id), reuse=True,
+            )  # fmt: skip
+
+        async def dry_one(t: Any) -> None:
             if lab():  # replay what a real run saw; thresholds stay trend-only without values
                 shapes[t.key] = saved_runs.get(
                     t.key, {"error": "not run: the lab has no warehouse"}
                 )
-                continue
+                return
             params = {**{k: v.get("default") for k, v in t.params_schema.items()},
-                      "period_end": period_end, "row_cap": PROFILE_CAP}  # fmt: skip
-            try:
-                sql = render(t.sql, t.aliases, maps)
+                      "period_end": period_end, "row_cap": PROFILE_CAP + 1}  # fmt: skip
+
+            async def run_on(source: dict[str, Any]) -> Any:
+                sql = render(t.sql, t.aliases, source)
                 check_contract(sql)
-                result = await wh.query(conn, sql, params, f"formada:onboarding:dry:{t.key}",
-                                        rules.query_timeout_seconds, PROFILE_CAP)  # fmt: skip
+                return await wh.query(conn, sql, params, f"formada:onboarding:dry:{t.key}",
+                                      rules.query_timeout_seconds, PROFILE_CAP)  # fmt: skip
+
+            try:
+                async with gate:  # a few templates at a time, not one by one
+                    try:
+                        result = await run_on(through)
+                    except Exception:
+                        if not staged:
+                            raise
+                        result = await run_on(maps)  # the stored result is gone: read directly
             except Exception as exc:
                 shapes[t.key] = {"error": str(exc)[:300]}
-                continue
+                return
             shape = ob.dry_run_shape(result.rows, result.truncated, PROFILE_CAP)
             shape["rows_needed_vs_workspace_cap"] = {
                 "rows": len(result.rows), "row_cap": rules.query_row_cap,
@@ -2054,11 +2140,26 @@ async def start_metrics(
             for r in result.rows:
                 last[str(r["entity"])] = float(r["value"] or 0)
             latest_values[t.key] = list(last.values())
+
+        await asyncio.gather(*(dry_one(t) for t in templates))
+        by_area = plan_benchmark.area_templates(
+            {t.key: template_shapes().get(t.key, "") for t in templates}
+        )
+        archetype_play = {a["key"]: a.get("playbook") for a in await _role_archetypes()}
+        everything = sorted({name for names in by_area.values() for name in names})
+
+        def fits(role: Any) -> list[str]:
+            """The templates in a role's own area (an executive can own any)."""
+            play = str(archetype_play.get(role.role_archetype_key) or "")
+            return everything if play == "executive" else by_area.get(play, [])
+
+        template_acts = template_acts_through()
         payload = {
             "today": date.today().isoformat(),
             "currency": tenant.currency,
             "templates": [
                 {"template": t.key, "version": t.version, "playbook": t.playbook,
+                 "acts_through": template_acts.get(t.key),
                  "description": t.description, "params": t.params_schema,
                  "driver": {k: v.get("exposure") for k, v in t.drivers.items()},
                  "dry_run": shapes.get(t.key)}
@@ -2067,9 +2168,20 @@ async def start_metrics(
             "roles": [
                 {"ref": ref, "title": r.title, "archetype": r.role_archetype_key,
                  "department": depts[r.department_id].name if r.department_id in depts else None,
-                 "decisions_owned": list(r.decisions_owned), "kpi_notes": r.kpi_notes}
+                 "decisions_owned": list(r.decisions_owned), "kpi_notes": r.kpi_notes,
+                 "templates_that_fit": fits(r)}
                 for ref, r in refs.items()
             ],
+            "level_rules": {"max_spread": rules.max_level_spread},
+            # The workspace's own rates: every unit_value is built from these, never invented.
+            "money_rates": {
+                "gross_margin": round(rules.gross_margin_pct / 100, 4),
+                "carrying_cost_per_quarter": round(rules.carrying_cost_pct_per_year / 400, 6),
+                "per_point_on_money_exposure": {
+                    "margin": round(rules.gross_margin_pct / 10000, 6),
+                    "carrying": round(rules.carrying_cost_pct_per_year / 40000, 8),
+                },
+            },
             "data_guide": {
                 k: (discovery.output or {}).get(k) for k in ("summary", "cadence", "quality_issues")
             },
@@ -2088,13 +2200,13 @@ async def start_metrics(
                 frozenset(t.aliases.values()),
                 t.params_schema,
                 next((d.get("exposure") for d in t.drivers.values()), None),
+                tuple(template_acts.get(t.key, [])),
             )
             for t in templates
         }
-        by_area = plan_benchmark.area_templates(
-            {t.key: template_shapes().get(t.key, "") for t in templates}
-        )
-        archetype_play = {a["key"]: a.get("playbook") for a in await _role_archetypes()}
+        owners = {
+            ref: {"title": r.title, "decisions": list(r.decisions_owned)} for ref, r in refs.items()
+        }
         seen_roles = [
             {"ref": ref, "title": r.title, "playbook": archetype_play.get(r.role_archetype_key)}
             for ref, r in refs.items()
@@ -2103,7 +2215,7 @@ async def start_metrics(
         def judge(plan: dict[str, Any]) -> ob.CheckReport:
             """The checks, plus two that need the numbers: an alert level the data cannot
             support, and a role left with nothing to be alerted on."""
-            result = ob.check_metrics(plan, infos, set(maps), set(refs))
+            result = ob.check_metrics(plan, infos, set(maps), set(refs), owners)
             _set_numbers(plan, infos, latest_values, result)
             result.errors += plan_benchmark.implausible_levels(plan)
             result.errors += plan_benchmark.coverage_errors(plan, seen_roles, by_area)
@@ -2129,7 +2241,7 @@ async def start_metrics(
                 if len(report2.errors) < len(report.errors):
                     repaired = {"errors": report.errors}
                     data, report = data2, report2
-        checks = {**report.as_dict(), "dry_runs": shapes}
+        checks = {**report.as_dict(), "dry_runs": shapes, "staged": staged}
         if repaired:
             checks["repaired_from"] = repaired
         await _finish(tenant_id, step_id, data, checks)

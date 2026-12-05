@@ -139,7 +139,7 @@ class ParamValue(BaseModel):
 
 class ThresholdRule(BaseModel):
     kind: Literal["none", "percentile", "median_multiple"]
-    value: float  # percentile 50-99, or a multiple of the median; 0 for none
+    value: float  # a percentile or a median multiple, on the bad side (domain level_problem)
     basis: str
 
 

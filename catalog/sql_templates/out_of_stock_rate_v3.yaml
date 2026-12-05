@@ -1,0 +1,98 @@
+key: out_of_stock_rate
+version: 3
+playbook: inventory
+description: >
+  Share of a store's item lines with nothing available to sell (available units at or below
+  zero), per week (last snapshot of the week). A rate, so mixed units do not distort it. Rising
+  means shelves are going empty. Drivers: the store's average weekly net sales over the last four
+  weeks (what a point of empty shelf puts at risk), the item lines it carries, and the empty items
+  that sold best there over four weeks, so a card can say what to send first. v2 replaces the item
+  count as the money base with the store's own sales.
+archetypes:
+  inv: inventory_snapshot
+  sl: sales_line
+params:
+  weeks: { type: integer, default: 72, minimum: 14, maximum: 110 }
+sql: |
+  with week_end as (
+    select date_trunc('week', {{inv.snapshot_date}})::date as week_start,
+           max({{inv.snapshot_date}}) as snap
+    from ({{inv}}) as inv
+    where {{inv.snapshot_date}} > dateadd('week', -%(weeks)s, %(period_end)s::date)
+      and {{inv.snapshot_date}} <= %(period_end)s::date
+    group by 1
+  )
+  select {{inv.location_name}} as entity, w.week_start as period_start,
+         round(100 * sum(case when {{inv.available_units}} <= 0 then 1 else 0 end)
+               / nullif(count(*), 0), 2) as value,
+         count(*) as n
+  from ({{inv}}) as inv
+  join week_end w on {{inv.snapshot_date}} = w.snap
+  where {{inv.location_kind}} = 'store'
+  group by 1, 2
+  order by 1, 2
+  limit %(row_cap)s
+# v3: reads 72 weeks (was 20), so the same weeks of last year are there (ADR 0046).
+drivers:
+  store_sales:
+    exposure: weekly_net_sales
+    sql: |
+      select {{sl.location_name}} as entity,
+             round(sum({{sl.net_sales}}) / 4, 2) as weekly_net_sales
+      from ({{sl}}) as sl
+      where {{sl.sale_date}} > dateadd('week', -4, %(period_end)s::date)
+        and {{sl.sale_date}} <= %(period_end)s::date
+        and {{sl.location_name}} is not null
+      group by 1
+      order by 1
+      limit %(row_cap)s
+  store_lines:
+    exposure: null
+    sql: |
+      with last_snap as (
+        select max({{inv.snapshot_date}}) as snap
+        from ({{inv}}) as inv
+        where {{inv.snapshot_date}} <= %(period_end)s::date
+      )
+      select {{inv.location_name}} as entity, count(*) as item_lines,
+             sum(case when {{inv.available_units}} <= 0 then 1 else 0 end) as empty_lines
+      from ({{inv}}) as inv
+      join last_snap l on {{inv.snapshot_date}} = l.snap
+      where {{inv.location_kind}} = 'store'
+      group by 1
+      order by 1
+      limit %(row_cap)s
+  top_items:
+    kind: top_items
+    exposure: null
+    sql: |
+      with last_snap as (
+        select max({{inv.snapshot_date}}) as snap
+        from ({{inv}}) as inv
+        where {{inv.snapshot_date}} <= %(period_end)s::date
+      ), empty as (
+        select {{inv.location_name}} as entity, {{inv.item_id}} as sku,
+               max({{inv.item_name}}) as item, sum({{inv.on_order_units}}) as on_order
+        from ({{inv}}) as inv
+        join last_snap l on {{inv.snapshot_date}} = l.snap
+        where {{inv.location_kind}} = 'store' and {{inv.available_units}} <= 0
+        group by 1, 2
+      ), sold as (
+        select {{sl.location_name}} as entity, {{sl.sku}} as sku,
+               sum({{sl.units_sold}}) as units_sold_4_weeks
+        from ({{sl}}) as sl
+        where {{sl.sale_date}} > dateadd('day', -28, %(period_end)s::date)
+          and {{sl.sale_date}} <= %(period_end)s::date
+        group by 1, 2
+      ), ranked as (
+        select e.entity, e.item, round(s.units_sold_4_weeks) as units_sold_4_weeks, e.on_order,
+               row_number() over (partition by e.entity order by s.units_sold_4_weeks desc) as rank
+        from empty e
+        join sold s on s.entity = e.entity and s.sku = e.sku
+        where s.units_sold_4_weeks > 0
+      )
+      select entity, item, units_sold_4_weeks, on_order
+      from ranked
+      where rank <= %(top_n)s
+      order by 1, 3 desc
+      limit %(row_cap)s

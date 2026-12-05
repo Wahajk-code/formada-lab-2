@@ -851,6 +851,15 @@ async def go_live(actor: str, tenant_id: uuid.UUID, invite: bool) -> dict[str, A
         )
         draft = await s.scalar(select(OrgDraft))
         tenant.lifecycle, tenant.live_at = "live", datetime.now(UTC)
+        # Trial rounds wrote cards for earlier weeks, for our reviewer: owners start from this week.
+        await s.execute(
+            update(InsightCard)
+            .where(
+                InsightCard.status == "open",
+                InsightCard.run_id.in_(select(Run.id).where(Run.type == "trial")),
+            )
+            .values(status="expired", closed_at=datetime.now(UTC))
+        )
     from app.services import onboarding_chat
 
     await onboarding_chat.archive_all(actor, tenant_id)  # hidden from the page, kept on record

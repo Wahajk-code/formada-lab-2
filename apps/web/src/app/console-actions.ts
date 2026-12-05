@@ -474,6 +474,18 @@ export async function rateTrialCard(id: string, cardId: string, rating: string, 
   return attempt(() => consoleApi.rateTrialCard(id, cardId, rating, note), []);
 }
 
+export async function reviewTrialCard(id: string, cardId: string, verdict: string, reasons: string[], note: string) {
+  return attempt(() => consoleApi.reviewTrialCard(id, cardId, verdict, reasons, note), []);
+}
+
+export async function loadTrialReviews(id: string) {
+  return attempt(() => consoleApi.trialReviews(id), []);
+}
+
+export async function sendMoreTrialCards(id: string) {
+  return attempt(() => consoleApi.trialRound(id), []);
+}
+
 export async function rewriteTrialCard(id: string, cardId: string, instruction: string) {
   return attempt(() => consoleApi.rewriteTrialCard(id, cardId, instruction), []);
 }

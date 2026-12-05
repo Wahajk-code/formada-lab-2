@@ -11,7 +11,16 @@ from sqlalchemy import select
 from app.core.db import global_tx, tenant_tx
 from app.core.logging import bind_request_context, get_logger
 from app.domain import runs as run_rules
-from app.models import Initiative, Person, RoleMetric, RoleNode, Run, Tenant
+from app.models import (
+    CardReview,
+    Initiative,
+    InsightCard,
+    Person,
+    RoleMetric,
+    RoleNode,
+    Run,
+    Tenant,
+)
 from app.repositories import org as org_repo
 from app.repositories import runs as run_repo
 
@@ -27,7 +36,7 @@ async def _due_roles(s: Any, run_type: str) -> list[Any]:
     """Role nodes a run of this type covers (weekly: every role with metrics; daily_check: roles
     with a daily_check metric or a daily cadence; other types work at tenant level)."""
     where: Any
-    if run_type == "weekly":
+    if run_type in ("weekly", "trial"):
         where = RoleNode.id.in_(select(RoleMetric.role_node_id))
     elif run_type == "daily_check":
         where = RoleNode.id.in_(
@@ -42,11 +51,56 @@ async def _due_roles(s: Any, run_type: str) -> list[Any]:
 
 
 async def _has_work(s: Any, run_type: str, roles: list[Any]) -> bool:
-    if run_type in ("weekly", "daily_check"):
+    if run_type in ("weekly", "daily_check", "trial"):
         return bool(roles)
     if run_type == "remeasure":
         return bool(await s.scalar(select(Initiative.id).where(Initiative.status == "in_progress")))
     return bool(await s.scalar(select(Person.id)))  # digest
+
+
+async def _in_trial(t: Tenant, force: bool) -> bool:
+    """Trial rounds go to a workspace still in onboarding that has had a full run (its trial step
+    is open), unless the team turned them off. Started by hand, any workspace with a run."""
+    if t.lifecycle != "onboarding" and not force:
+        return False
+    async with tenant_tx("service", t.id) as s:
+        rules = await org_repo.rules(s)
+        if rules.trial_rounds_per_day <= 0 and not force:
+            return False
+        full = await s.scalar(
+            select(Run.id)
+            .where(Run.type.in_(("weekly", "manual")), Run.status.in_(("succeeded", "partial")))
+            .limit(1)
+        )
+        if full is None:
+            return False
+        if force:
+            return True
+        # More cards only for a reviewer who is reading them: the latest run or round made cards
+        # and every one has a verdict. An idle workspace, or one whose last round found nothing
+        # (it would find nothing again tomorrow), gets no round and costs nothing.
+        latest = await s.scalar(
+            select(Run.id)
+            .where(Run.type.in_(("weekly", "manual", "trial")), Run.status != "running")
+            .order_by(Run.started_at.desc())
+            .limit(1)
+        )
+        if (
+            await s.scalar(select(InsightCard.id).where(InsightCard.run_id == latest).limit(1))
+            is None
+        ):
+            return False
+        unread = await s.scalar(
+            select(InsightCard.id)
+            .where(
+                InsightCard.run_id == latest,
+                InsightCard.id.not_in(
+                    select(CardReview.card_id).where(CardReview.card_id.is_not(None))
+                ),
+            )
+            .limit(1)
+        )
+    return unread is None
 
 
 async def due_tenants(run_type: str, now: datetime, force: bool) -> dict[str, Any]:
@@ -56,6 +110,11 @@ async def due_tenants(run_type: str, now: datetime, force: bool) -> dict[str, An
         tenants = (await s.scalars(select(Tenant).order_by(Tenant.name))).all()
     due = []
     for t in tenants:
+        if run_type == "trial":
+            if not await _in_trial(t, force):
+                continue
+        elif t.lifecycle == "onboarding" and not force:
+            continue  # a workspace still being set up runs only when our team starts it
         async with tenant_tx("service", t.id) as s:
             if run_type == "digest":
                 last = await run_repo.last_digest_slot(s)

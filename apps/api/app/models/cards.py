@@ -90,6 +90,43 @@ class CardRejection(UUIDPk, TenantScoped, Timestamped, Base):
     reasons: Mapped[list[str]] = mapped_column(ARRAY(Text))
 
 
+REVIEW_VERDICTS = ("actionable", "rewrite", "not_relevant", "impossible", "wrong")
+
+
+class CardReview(UUIDPk, TenantScoped, Timestamped, Base):
+    """Our reviewer's verdict on one card, with reasons and a copy of the card as read (ADR 0052).
+    One per card; a second verdict replaces the first. Internal: the client app never reads it."""
+
+    __tablename__ = "card_review"
+    __table_args__ = (
+        one_of("verdict", REVIEW_VERDICTS),
+        UniqueConstraint("card_id"),
+        Index("ix_card_review_role", "role_node_id", "created_at"),
+    )
+
+    card_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("insight_card.id", ondelete="SET NULL")
+    )
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("run.id", ondelete="SET NULL")
+    )
+    role_node_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("role_node.id", ondelete="SET NULL")
+    )
+    metric_key: Mapped[str | None] = mapped_column(String(80))
+    signal_kind: Mapped[str | None] = mapped_column(String(20))
+    entity: Mapped[str | None] = mapped_column(String(200))
+    fingerprint: Mapped[str] = mapped_column(String(400))
+    verdict: Mapped[str] = mapped_column(String(15))
+    reasons: Mapped[list[str]] = mapped_column(ARRAY(String(30)), server_default="{}")
+    note: Mapped[str | None] = mapped_column(Text)
+    card: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    reviewer: Mapped[str] = mapped_column(String(320))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+
+
 class Feedback(UUIDPk, TenantScoped, Timestamped, Base):
     __tablename__ = "feedback"
     __table_args__ = (
